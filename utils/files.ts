@@ -96,7 +96,7 @@ export async function discoverFiles(
 ): Promise<Array<string>> {
   const listed = await gitFiles(root);
   const files: Array<string> = [];
-  for (const path of [...listed ?? [], ...explicit || !listed ? ownFiles(root) : []]) {
+  for (const path of [...(listed ?? []), ...(explicit || !listed ? ownFiles(root) : [])]) {
     const file = resolve(root, path);
     if ((isDependencyFile(file) || isPatternFile(file)) && passesPathFilters(path.replaceAll("\\", "/"), filters) &&
       lstatSync(file, {throwIfNoEntry: false})?.isFile()) files.push(file); // skips symlinks, submodules and deleted files

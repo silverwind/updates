@@ -144,7 +144,7 @@ function fetchCached(
     try {
       const cached = ctx.noCache ? null : await getCache(cacheKey);
       if (immutable && cached) return {body: cached.body};
-      const headers = cached ? {...opts.headers as Record<string, string>, "if-none-match": cached.etag} : opts.headers;
+      const headers = cached ? {...(opts.headers as Record<string, string>), "if-none-match": cached.etag} : opts.headers;
       const res = await fetchWithRetry(ctx, url, {...opts, headers});
       if (res.status === 304 && cached) return {body: cached.body, res};
       if (!res.ok) return {res};
@@ -503,7 +503,7 @@ export async function fetchForge(url: string, ctx: ModeContext, extraHeaders?: R
   const tokens = (await getForgeTokens(host, ctx.forgeApiUrl)).filter(token => !rejectedTokens.has(token));
   const attempt = async (token?: string) => {
     const opts = getFetchOpts("Bearer", token);
-    opts.headers = {...opts.headers as Record<string, string>, ...extraHeaders};
+    opts.headers = {...(opts.headers as Record<string, string>), ...extraHeaders};
     return checkForgeResponse(await fetchWithRetry(ctx, url, opts), url, host, Boolean(tokens.length));
   };
 

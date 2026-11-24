@@ -106,7 +106,7 @@ beforeAll(async () => {
     });
     for (const [version, versionDoc] of Object.entries(doc.versions || {})) {
       lazyRoute(`/npm/${urlName}/${version}`, () => urlName === "noty" && version === "3.1.4" ? versionDoc : {
-        ...versionDoc as object, _npmOperationalInternal: {tmp: `tmp/${urlName}_${version}_${Date.parse(doc.time?.[version] || "2024-01-01") || 0}_0`},
+        ...(versionDoc as object), _npmOperationalInternal: {tmp: `tmp/${urlName}_${version}_${Date.parse(doc.time?.[version] || "2024-01-01") || 0}_0`},
       });
     }
   }));
@@ -178,7 +178,7 @@ afterAll(async () => {
 
 async function runCliExec(argv: Array<string>): Promise<Record<string, any>> {
   const {args, positionals} = parseCliArgs(argv);
-  const output = await updates({...await resolveConfig(args, positionals), noCache: true});
+  const output = await updates({...(await resolveConfig(args, positionals)), noCache: true});
   return {...(output.message ? {message: output.message} : {results: output.results}), ...(output.errors?.length && {errors: output.errors})};
 }
 

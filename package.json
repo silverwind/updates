@@ -38,7 +38,7 @@
   "files": [
     "dist"
   ],
-  "packageManager": "pnpm@12.21.0",
+  "packageManager": "pnpm@12.23.0",
   "engines": {
     "node": ">=24",
     "bun": "*"
@@ -47,7 +47,7 @@
     "@types/node": "26.6.6",
     "@vitest/coverage-v8": "5.1.1",
     "eslint": "10.15.0",
-    "eslint-config-silverwind": "158.0.1",
+    "eslint-config-silverwind": "159.0.0",
     "timerel": "6.0.0",
     "tsdown": "0.23.7",
     "tsdown-config-silverwind": "5.0.0",

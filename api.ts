@@ -648,7 +648,7 @@ async function runUpdates(opts: UpdatesOptions): Promise<Output> {
 
   const resolveDirSelfApiUrl = memoizeAsync(resolveSelfApiUrl);
   const resolveDirConfig = memoizeAsync(async (projectDir: string) => {
-    const modeConfig = {...await loadConfig(projectDir), ...configOverrides};
+    const modeConfig = {...(await loadConfig(projectDir)), ...configOverrides};
     return {
       modeConfig,
       projectDir,

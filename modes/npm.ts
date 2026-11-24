@@ -101,7 +101,7 @@ export async function fetchNpmInfo(name: string, type: string, config: Config, a
   const cacheKey = docCacheKey(url, Boolean(args.needsDates));
   const data = await dedupe(npmDataByCtx, ctx, cacheKey, async () => {
     const opts = getFetchOpts(auth?.type, auth?.token);
-    if (!args.needsDates) opts.headers = {...opts.headers as Record<string, string>, "accept": "application/vnd.npm.install-v1+json"};
+    if (!args.needsDates) opts.headers = {...(opts.headers as Record<string, string>), "accept": "application/vnd.npm.install-v1+json"};
     const result = await fetchWithEtag(url, ctx, opts, reduceJson(reduceNpmDoc), cacheKey);
     if (!("body" in result)) throwFetchError(result.res, url, name, registry);
     return JSON.parse(result.body);
