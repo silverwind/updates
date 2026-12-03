@@ -7,12 +7,12 @@ export default defineConfig([
     url: import.meta.url,
     entry: ["index.ts", "api.ts"],
     outputOptions: {
-      codeSplitting: true,
       chunkFileNames: "[name].js",
-      manualChunks: (id: string) => {
-        // the entry and the lazily-imported dns/prewarm chunks stay out of the hot-path shared chunk
-        if (["index.ts", "dns.ts", "prewarm.ts"].includes(basename(id))) return undefined;
-        return "shared";
+      codeSplitting: {
+        groups: [{
+          name: "shared",
+          test: (id: string) => !["index.ts", "dns.ts", "prewarm.ts"].includes(basename(id)), // the entry and the lazily-imported dns/prewarm chunks stay out of the hot-path shared chunk
+        }],
       },
     },
   }),
