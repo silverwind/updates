@@ -289,8 +289,10 @@ export function findVersion(data: any, versions: Array<string>, {range, semvers,
   return newVersionParsed?.raw ?? newVersionParsed?.version ?? null;
 }
 
+export const goPseudoVersionRe: RegExp = /(\d{14})-([0-9a-f]{12})(?=(?:\+incompatible)?$)/;
+
 export function isGoPseudoVersion(version: string): boolean {
-  return /\d{14}-[0-9a-f]{12}(?:\+incompatible)?$/.test(version);
+  return goPseudoVersionRe.test(version);
 }
 
 export function goPinAllowsDowngrade(

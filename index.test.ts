@@ -510,11 +510,12 @@ test("go pseudo-version update rewrites the full version", async () => {
   expect(updated).not.toContain("754e69321358");
 });
 
-test("go mode bumps Makefile go install versions and rewrites paths on major bumps, printing full specs when only the path moves, keeping its annotated lines", async () => {
+test("go mode bumps Makefile go install versions and rewrites paths on major bumps, printing full specs when only the path moves and short pseudo-version hashes in names, keeping its annotated lines", async () => {
   lazyRoute("/go/github.com/example/tool/@latest", () => ({Version: "v2.0.0+incompatible"}));
   lazyRoute("/go/github.com/example/tool/v2/@latest", () => ({Version: "v2.1.0"}));
   const dir = writeTree("make", {Makefile: lines(
     "UUID_PACKAGE ?= github.com/google/uuid@v1.4.0",
+    "UUID_PSEUDO ?= github.com/google/uuid@v0.0.0-20221128193559-754e69321358",
     "TESTPKG_PACKAGE := github.com/example/testpkg@v1.0.0  # renovate: datasource=go",
     "TOOL := github.com/example/tool/cmd/tool@v2",
     "# DISABLED := github.com/example/testpkg@v0.5.0",
@@ -523,11 +524,13 @@ test("go mode bumps Makefile go install versions and rewrites paths on major bum
   const {results} = await updates({files: [join(dir, "Makefile")], goproxy: goProxyUrl, update: true, color: false, noCache: true});
   expect(Object.values(results.go)[0]).toMatchObject({
     "github.com/example/testpkg": {old: "v1.0.0", new: "v2.0.0"},
+    "github.com/google/uuid:v0.0.0-20221128193559-754e693": {old: "v0.0.0-2022112", new: "v2.0.0-2026021"},
     "github.com/example/tool/cmd/tool": {old: "github.com/example/tool/cmd/tool@v2", new: "github.com/example/tool/v2/cmd/tool@v2"},
   });
   expect(Object.keys(results)).toEqual(["go"]);
   expect(read(dir, "Makefile")).toBe(lines(
     "UUID_PACKAGE ?= github.com/google/uuid/v2@v2.0.0-20260217135312-8c5a7de9ffa1",
+    "UUID_PSEUDO ?= github.com/google/uuid/v2@v2.0.0-20260217135312-8c5a7de9ffa1",
     "TESTPKG_PACKAGE := github.com/example/testpkg/v2@v2.0.0  # renovate: datasource=go",
     "TOOL := github.com/example/tool/v2/cmd/tool@v2",
     "# DISABLED := github.com/example/testpkg@v0.5.0",
@@ -692,7 +695,7 @@ test("annotations respect native ownership, lookup identity, versioning, cooldow
     [mode, Object.values(files).flatMap(Object.keys).sort()]))).toEqual({
     actions: ["o/annotated", "o/annotated@1.7.0", "o/annotated@v1.7.3"],
     cargo: ["tokio"],
-    docker: ["koalaman/shellcheck:v0.11.0", "koalaman/shellcheck:v0.11.0", `koalaman/shellcheck:v0.11.0@${digest}`],
+    docker: ["koalaman/shellcheck:v0.11.0", "koalaman/shellcheck:v0.11.0", "koalaman/shellcheck:v0.11.0@aaaaaaa"],
     go: ["github.com/example/testpkg/cmd/tool"],
     npm: ["prismjs"],
     pypi: ["types-requests"],
@@ -753,8 +756,8 @@ test("annotations respect native ownership, lookup identity, versioning, cooldow
   expect(read(ownership, "Makefile")).toContain("  review-image:1.2 # updates: datasource=docker depName=alias");
   expect(read(ownership, "main.go")).toContain('import _ "github.com/example/testpkg/v2"; const version = "1.17.1"');
   expect(read(ownership, "digest.env")).toContain("MIRROR=example/mirror:1.2 # updates:");
-  expect(Object.values(owned.results.docker).flatMap(Object.values).find(({old}) => old.includes("@")))
-    .toMatchObject({old: `review-image:1.2@${digest}`, new: "review-image:1.2@sha256:new"});
+  expect(Object.values(owned.results.docker).flatMap(Object.values))
+    .toContainEqual(expect.objectContaining({old: "1.2", new: "1.2", oldDigest: "aaaaaaa", newDigest: "new"}));
 
   for (const [name, latest] of [["review-a", "2.0.0"], ["review-b", "3.0.0"]]) {
     lazyRoute(`/npm/${name}`, () => ({name, "dist-tags": {latest}, versions: {"1.0.0": {}, [latest]: {}}, time: {[latest]: "2024-01-01"}}));
@@ -1266,7 +1269,7 @@ test("actions cooldown uses the later commit or publication date of the selected
   const byFile = async (cooldown: string) => Object.fromEntries(Object.entries((await run(cooldown)).results.actions)
     .map(([file, deps]) => [basename(file), deps]));
   expect(await byFile("0")).toMatchObject({"ci.yml": {"o/cooldown": {new: "3.0.0", age: "2h"}},
-    "pin.yml": {"o/cooldown": {newDigest: sha(3), age: "2h"}}});
+    "pin.yml": {"o/cooldown": {newDigest: "c000000", age: "2h"}}});
   expect(await byFile("1")).toEqual({"ci.yml": {"o/cooldown": expect.objectContaining({new: "2.0.0", age: "2d"})}});
   expect((await run("3")).message).toContain("up to date");
   routes.set(`/github/repos/o/cooldown/git/commits/${sha(3)}`, (_, res) => { res.writeHead(400).end(); });
@@ -1360,8 +1363,8 @@ test("actions hash pin comments keep their precision only for an alias on the se
   const byFile = (name: string) => Object.entries<any>(results.actions).find(([file]) => file.endsWith(name))![1];
   expect(byFile("ci.yaml")).toMatchObject({
     "actions/checkout": {old: "4.2.0", new: "10.0.1"},
-    "actions/setup-node": {old: "v10.0.0", new: "v10.0.0", newDigest: "bbbb000000000000000000000000000000000010"},
-    "o/moved": {old: "v1", new: "v1", oldDigest, newDigest: "aaaa000000000000000000000000000000000003"},
+    "actions/setup-node": {old: "v10.0.0", new: "v10.0.0", newDigest: "bbbb000"},
+    "o/moved": {old: "v1", new: "v1", oldDigest: "dddd000", newDigest: "aaaa000"},
   });
   expect(read(dir, ".github/workflows/ci.yaml")).toBe(workflowSteps(
     "actions/checkout@cccc000000000000000000000000000000000011 # v10.0.1",
@@ -1468,7 +1471,7 @@ test("docker digest pins ignore inherited tag dates for age and cooldown", async
   const output = await updates(apiOpts({files: [file], modes: ["docker"], cooldown: "3d", update: true}));
   expect(output.errors).toBeUndefined();
   expect(Object.values(output.results.docker)[0][image])
-    .toMatchObject({old: "constructor", new: "constructor", oldDigest, newDigest});
+    .toMatchObject({old: "constructor", new: "constructor", oldDigest: "aaaaaaa", newDigest: "bbbbbbb"});
   expect(read(file)).toBe(input.replace(oldDigest, () => newDigest));
 });
 

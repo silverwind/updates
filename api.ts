@@ -246,6 +246,11 @@ function displayKey(value: string): string {
   try { return (JSON.parse(value) as Array<string>).join("."); } catch { return value; }
 }
 
+function displayRef(field: string, mode: string, oldDigest?: string): string {
+  const value = displayKey(field);
+  return mode === "go" ? shortenGoHash(value) : oldDigest ? value.replaceAll(oldDigest, hash => shortenHash(hash)) : value;
+}
+
 function buildOutput(deps: DepsByMode): Output {
   const results = new Map<string, Map<string, Map<string, Dep>>>();
   const rowsPerName = new Map<string, number>();
@@ -264,13 +269,16 @@ function buildOutput(deps: DepsByMode): Output {
       if (typeof newPrint === "string") props.new = newPrint;
       if (mode === "go") Object.assign(props, shortenPair(props.old, props.new, shortenGoVersion, shortenGoHash));
       else if (mode === "actions") Object.assign(props, shortenPair(props.old, props.new, stripv));
+      const {oldDigest, newDigest} = props;
+      if (oldDigest) props.oldDigest = shortenHash(oldDigest);
+      if (newDigest) props.newDigest = shortenHash(newDigest);
 
       const label = ref && rowsPerName.get(rowId(mode, key))! > 1 ?
-        mode === "pypi" ? ref : `${name}${mode === "actions" ? "@" : ":"}${displayKey(ref)}` : name;
+        mode === "pypi" ? ref : `${name}${mode === "actions" ? "@" : ":"}${displayRef(ref, mode, oldDigest)}` : name;
       const rows = getOrSet(getOrSet(results, mode, () => new Map()), displayKey(type), () => new Map());
       const existing = rows.get(label);
       if (existing?.old === props.old && existing.new === props.new) continue;
-      rows.set(existing && identity ? `${label} ${displayKey(identity)}` : label, props);
+      rows.set(existing && identity ? `${label} ${displayRef(identity, mode, oldDigest)}` : label, props);
     }
   }
   return {results: Object.fromEntries(Array.from(results, ([mode, types]) => [mode, Object.fromEntries(Array.from(types,
@@ -697,10 +705,7 @@ async function runUpdates(opts: UpdatesOptions): Promise<Output> {
     if (deps.docker[key]) return true;
     const parsed = parseDockerTag(ref.tag);
     if (!parsed && !ref.digest) return false;
-    deps.docker[key] = {
-      old: parsed?.version ?? ref.tag, oldOrig: ref.tag,
-      ...(ref.digest && {oldDigest: ref.digest}), ...(ref.digestOnly && {digestOnly: true}),
-    } as Dep;
+    deps.docker[key] = {old: parsed?.version ?? ref.tag, oldOrig: ref.tag, ...(ref.digestOnly && {digestOnly: true})} as Dep;
     dockerDepInfos.push({key, mode: "docker", ref, filters});
     return true;
   }
@@ -842,7 +847,7 @@ async function runUpdates(opts: UpdatesOptions): Promise<Output> {
         if (!canInclude(identity, "go", filters, "go")) continue;
         nativeLines.add(line!);
         if (modeDeps[key]) continue;
-        modeDeps[key] = {old: `${installPath}@${version}`, oldPrint: version} as Dep;
+        modeDeps[key] = {old: `${installPath}@${version}`} as Dep;
         makeDepInfos.push({mode: "go", key, installPath, version, filters, identity});
       }
       for (const image of images) {
@@ -852,7 +857,7 @@ async function runUpdates(opts: UpdatesOptions): Promise<Output> {
         if (!parseDockerTag(image.ref.tag)) continue;
         nativeLines.add(image.line!);
         if (modeDeps[key]) continue;
-        modeDeps[key] = {old: formatMakeImageSpec(image.writtenImage, image.ref.tag, image.digest), oldPrint: image.ref.tag} as Dep;
+        modeDeps[key] = {old: formatMakeImageSpec(image.writtenImage, image.ref.tag, image.digest)} as Dep;
         makeDepInfos.push({mode: "docker", key, image, filters, identity});
       }
       continue;
@@ -1043,7 +1048,7 @@ async function runUpdates(opts: UpdatesOptions): Promise<Output> {
       const identity = resolveDependencyIdentity(fields.datasource,
         fields.datasource === "pypi" ? normalizePep503(packageName) : packageName, depName);
       if (!canInclude(identity, mode, filters, mode)) continue;
-      (deps.annotations ??= {})[key] = {old: value, oldPrint: image?.ref.tag ?? install?.version} as Dep;
+      (deps.annotations ??= {})[key] = {old: value} as Dep;
       annotationDepInfos.set(key, {key, mode, fields, value, filters, identity, image, locations: [{line, column}]});
     }
   }
@@ -1344,7 +1349,10 @@ async function runUpdates(opts: UpdatesOptions): Promise<Output> {
     if (!result && (!digest ||
       !passesCooldown(tagDate(newTag) || (opts.cooldownDays ? await resolveDate?.(newTag) : ""), opts.cooldownDays, opts.now))) return null;
     const newDigest = digest ? await resolveDockerTagDigest(ref.fullImage, newTag) : null;
-    return digest && !newDigest ? null : {newTag, newDigest, date: result?.date || tagDate(newTag)};
+    return digest && !newDigest ? null : {
+      new: newTag, info: getDockerInfoUrl(ref), date: result?.date || tagDate(newTag),
+      ...(newDigest && {oldDigest: digest!, newDigest}),
+    };
   };
 
   type LookupResult = Omit<Partial<Dep>, "date"> & {new: string, date?: string | null};
@@ -1362,16 +1370,15 @@ async function runUpdates(opts: UpdatesOptions): Promise<Output> {
     const newModulePath = data.newPath ?? goModulePathForVersion(modulePath, newVersion);
     const formatted = formatVersionPrecision(newVersion, version);
     return {new: isModule ? formatted : `${newModulePath}${installPath.slice(modulePath.length)}@${formatted}`,
-      newPrint: isModule || formatted === version ? undefined : formatted, info: getGoInfoUrl(newModulePath), date: data.Time};
+      ...(!isModule && formatted !== version && {oldPrint: version, newPrint: formatted}),
+      info: getGoInfoUrl(newModulePath), date: data.Time};
   };
 
   const lookupImage = async (image: MakeDockerImage, opts: VersionOpts, tagOnly = false): Promise<LookupResult | null> => {
     const result = await resolveImage(image.ref, image.digest, opts);
     if (!result) return null;
-    const spec = formatMakeImageSpec(image.writtenImage, result.newTag, result.newDigest);
-    return {new: tagOnly ? spec.slice(image.writtenImage.length + 1) : spec,
-      newPrint: tagOnly || image.digest && result.newTag === image.ref.tag ? undefined : result.newTag,
-      info: getDockerInfoUrl(image.ref), date: result.date};
+    const spec = formatMakeImageSpec(image.writtenImage, result.new, result.newDigest ?? null);
+    return {...result, new: tagOnly ? spec.slice(image.writtenImage.length + 1) : spec, oldPrint: image.ref.tag, newPrint: result.new};
   };
 
   const lookupForge = async (
@@ -1439,19 +1446,15 @@ async function runUpdates(opts: UpdatesOptions): Promise<Output> {
       if (!result) { delete modeDeps[info.key]; return; }
       if (!/^[\w.+@:/~![\]-]+$/.test(result.new)) throw new Error(`Refusing to write ${JSON.stringify(result.new)}`);
       const {date, ...fields} = result;
-      const dep = Object.assign(modeDeps[info.key], fields);
-      if (!dep.newPrint) delete dep.oldPrint;
-      setDepAge(dep, date);
+      setDepAge(Object.assign(modeDeps[info.key], fields), date);
     } catch (err) {
       delete modeDeps[info.key];
       addKeyError(info.mode, info.key, err);
     }
   }, {concurrency});
 
-  const dockerTask = lookupTask(dockerDepInfos, async ({key, ref, filters}) => {
-    const result = await resolveImage(ref, ref.digest, resolveVersionOpts(filters, depIdentities.docker.get(key)!, false));
-    return result && {new: result.newTag, info: getDockerInfoUrl(ref), date: result.date, ...(ref.digest && {newDigest: result.newDigest!})};
-  }, deps.docker);
+  const dockerTask = lookupTask(dockerDepInfos, ({key, ref, filters}) =>
+    resolveImage(ref, ref.digest, resolveVersionOpts(filters, depIdentities.docker.get(key)!, false)), deps.docker);
   const makeTask = lookupTask(makeDepInfos, info => {
     const opts = resolveVersionOpts(info.filters, info.identity);
     return info.mode === "go" ? lookupGo(info.installPath, info.version, opts, info.filters.projectDir) : lookupImage(info.image, opts);

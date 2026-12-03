@@ -3,7 +3,7 @@ import {Buffer} from "node:buffer";
 import {basename, dirname, join, resolve} from "node:path";
 import {existsSync, globSync, readFileSync, realpathSync} from "node:fs";
 import {
-  dedupe, fieldSep, stripv, getSubDir, normalizeUrl, redactUrlCredentials,
+  dedupe, fieldSep, stripv, getSubDir, normalizeUrl, redactUrlCredentials, goPseudoVersionRe,
   fetchWithRetry, defaultApiUrls, getFetchOpts, isVersionPrerelease, passesCooldown, throwFetchError,
   type Deps, type GoProxyEntry, type ModeContext, type PackageInfo,
 } from "./shared.ts";
@@ -564,9 +564,9 @@ export function shortenGoModule(module: string): string {
 }
 
 export function shortenGoVersion(version: string): string {
-  return version.replace(/(\d{7})\d{7}-[0-9a-f]{12}$/, "$1");
+  return version.replace(goPseudoVersionRe, (_match, timestamp: string) => timestamp.slice(0, 7));
 }
 
 export function shortenGoHash(version: string): string {
-  return version.replace(/(?<=\d{14}-)[0-9a-f]{12}$/, hash => shortenHash(hash));
+  return version.replace(goPseudoVersionRe, (_match, timestamp: string, hash: string) => `${timestamp}-${shortenHash(hash)}`);
 }

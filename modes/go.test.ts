@@ -14,6 +14,7 @@ import {
   parseGoMod,
   parseGoWork,
   resolveGoWorkModule,
+  shortenGoHash,
   shortenGoModule,
   shortenGoVersion,
   getGoInfoUrl,
@@ -163,7 +164,9 @@ test("parseGoMod preserves __proto__ module paths in dependency tables", () => {
 test("Go display transforms", () => {
   expect(["github.com/foo/bar/v2", "github.com/foo/bar/v10", "github.com/foo/bar"].map(shortenGoModule))
     .toEqual(["github.com/foo/bar", "github.com/foo/bar", "github.com/foo/bar"]);
-  expect(["v0.0.0-20221128193559-754e69321358", "v1.2.3"].map(shortenGoVersion)).toEqual(["v0.0.0-2022112", "v1.2.3"]);
+  const pseudoVersions = ["v0.0.0-20221128193559-754e69321358", "v2.0.0-20180306012644-bacd9c7ef1dd+incompatible", "v1.2.3"];
+  expect(pseudoVersions.map(shortenGoVersion)).toEqual(["v0.0.0-2022112", "v2.0.0-2018030+incompatible", "v1.2.3"]);
+  expect(pseudoVersions.map(shortenGoHash)).toEqual(["v0.0.0-20221128193559-754e693", "v2.0.0-20180306012644-bacd9c7+incompatible", "v1.2.3"]);
   expect(["github.com/foo/bar", "github.com/foo/bar/v2", "github.com/foo/bar/pkg/sub"].map(getGoInfoUrl))
     .toEqual(["https://github.com/foo/bar", "https://github.com/foo/bar", "https://github.com/foo/bar/tree/HEAD/pkg/sub"]);
 });
