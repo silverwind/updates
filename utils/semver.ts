@@ -74,18 +74,11 @@ export function coerce(v: string): {version: string} | null {
 function diffParsed(a: SemVer, b: SemVer): string | null {
   const cmp = compareParsed(a, b);
   if (cmp === 0) return null;
-  const highVersion = cmp > 0 ? a : b;
-  const lowVersion = cmp > 0 ? b : a;
-  const highHasPre = highVersion.prerelease.length > 0;
-  if (lowVersion.prerelease.length > 0 && !highHasPre) {
-    if (!lowVersion.patch && !lowVersion.minor) return "major";
-    if (compareMain(lowVersion, highVersion) === 0) return lowVersion.minor && !lowVersion.patch ? "minor" : "patch";
-  }
-  const prefix = highHasPre ? "pre" : "";
+  const prefix = (cmp > 0 ? a : b).prerelease.length ? "pre" : "";
   if (a.major !== b.major) return `${prefix}major`;
   if (a.minor !== b.minor) return `${prefix}minor`;
   if (a.patch !== b.patch) return `${prefix}patch`;
-  return "prerelease";
+  return prefix ? "prerelease" : "patch";
 }
 
 export function gt(v1: string, v2: string): boolean {

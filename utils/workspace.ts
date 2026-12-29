@@ -4,7 +4,7 @@ import {readFile, realpath} from "node:fs/promises";
 import {homedir} from "node:os";
 import {env, platform} from "node:process";
 import {type Deps, fieldSep} from "../modes/shared.ts";
-import {getOrSet, pMap, pushTo, walkUpSync} from "./utils.ts";
+import {getOrSet, pMap, pushTo, unquote, walkUpSync} from "./utils.ts";
 
 export type WorkspaceMember = {absPath: string, content: string, memberPath: string};
 
@@ -63,24 +63,17 @@ export async function resolveWorkspaceMembers(patterns: string[], workspaceDir: 
   return reads.filter(member => member !== null);
 }
 
-type PnpmCatalogEntry = {type: string, name: string, value: string, lineIndex: number, valueIndex: number};
-
-const yamlPairRe = /^(\s*)(?:"([^"]*)"|'([^']*)'|([^\s#](?:[^:#]|:(?=\S))*?))\s*:(?:\s+(.*))?$/;
-const yamlCommentRe = /\s#/;
+const yamlPairRe = /^(\s*)(?:"([^"]*)"|'([^']*)'|([^\s#](?:[^:#]|:(?=\S))*?))\s*:(?:\s+(?:&\S+\s+)?(.*))?$/;
+export const trimYamlComment = (value: string): string => value.replace(/\s#.*$/, "").trimEnd();
 
 function parseYamlPair(line: string): {indent: number, key: string, value: string, valueIndex: number} | null {
   const match = yamlPairRe.exec(line);
   if (!match) return null;
   const [_full, indent, doubleQuoted, singleQuoted, plain, rest = ""] = match;
-  let valueIndex = line.length - rest.length;
-  const commentIndex = rest.startsWith("#") ? 0 : rest.search(yamlCommentRe);
-  let value = (commentIndex === -1 ? rest : rest.slice(0, commentIndex)).trimEnd();
-  const quote = value[0];
-  if ((quote === '"' || quote === "'") && value.length > 1 && value.endsWith(quote)) {
-    value = value.slice(1, -1);
-    valueIndex += 1;
-  }
-  return {indent: indent.length, key: doubleQuoted ?? singleQuoted ?? plain, value, valueIndex};
+  const value = rest.startsWith("#") ? "" : trimYamlComment(rest);
+  const unquoted = unquote(value);
+  return {indent: indent.length, key: doubleQuoted ?? singleQuoted ?? plain, value: unquoted,
+    valueIndex: line.length - rest.length + Number(unquoted !== value)};
 }
 
 type FlowPair = {key: string, value: string, valueIndex: number};
@@ -127,7 +120,7 @@ function yamlScalar(content: string): {value: string, valueIndex: number} | null
     const end = trimmed.indexOf(quote, 1); // anything past the closing quote is a comment
     return end === -1 ? null : {value: trimmed.slice(1, end), valueIndex: leading + 1};
   }
-  const commentIndex = trimmed.search(yamlCommentRe);
+  const commentIndex = trimmed.search(/\s#/);
   return {value: (commentIndex === -1 ? trimmed : trimmed.slice(0, commentIndex)).trimEnd(), valueIndex: leading};
 }
 
@@ -236,25 +229,24 @@ export function pnpmGlobalConfig(): PnpmGlobalConfig {
 const flowEntries = (type: string, {value, valueIndex}: {value: string, valueIndex: number}, lineIndex: number) =>
   flowPairs(value, valueIndex).map(entry => ({type, name: entry.key, value: entry.value, lineIndex, valueIndex: entry.valueIndex}));
 
-export function* pnpmCatalogEntries(content: string): Generator<PnpmCatalogEntry> {
-  let section = "";
+export function* pnpmCatalogEntries(content: string) {
   let type = "";
-  let nameIndent = -1;
-  for (const [lineIndex, line] of content.split("\n").entries()) {
+  let nameIndent = 0;
+  for (const [lineIndex, line] of content.split(/\r?\n/).entries()) {
     const pair = parseYamlPair(line);
     if (!pair) continue;
     const {indent, key, value, valueIndex} = pair;
     if (indent === 0) {
-      section = key;
-      type = key;
-      nameIndent = -1;
-      if (key === "catalog") yield* flowEntries(key, pair, lineIndex);
-      else if (key === "catalogs") for (const catalog of flowPairs(value, valueIndex)) yield* flowEntries(`catalogs.${catalog.key}`, catalog, lineIndex);
-    } else if (section === "catalogs" && (nameIndent === -1 || indent <= nameIndent)) {
+      type = key === "catalog" || key === "catalogs" ? key : key === "overrides" ? "pnpm-workspace.overrides" : "";
+      nameIndent = 0;
+      if (type === "catalogs") {
+        for (const catalog of flowPairs(value, valueIndex)) yield* flowEntries(`catalogs.${catalog.key}`, catalog, lineIndex);
+      } else if (type) yield* flowEntries(type, pair, lineIndex);
+    } else if (type === "catalogs" || indent <= nameIndent) {
       type = `catalogs.${key}`;
       nameIndent = indent;
       yield* flowEntries(type, pair, lineIndex);
-    } else if (value && (section === "catalog" || section === "catalogs")) {
+    } else if (type && value) {
       yield {type, name: key, value, lineIndex, valueIndex};
     }
   }

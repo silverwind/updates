@@ -11,7 +11,7 @@ import {timerel} from "timerel";
 import {
   npmTypes, uvTypes, goTypes, cargoTypes, cargoTargetTypes, expandDepTypes, parseUvDependencies, nonPackageEngines,
   parseDuration, parsePositiveInt, matchesAny, memoizeAsync, timestamp, forgeDirs, modeByFileName, pMap, tryOrNull,
-  walkUpSync, getOrSet, shortenHash, shortenPair,
+  walkUpSync, getOrSet, shortenHash, shortenPair, parseRegexLiteral, unquote,
 } from "./utils/utils.ts";
 import {
   fieldSep, normalizeUrl, fetchTimeout, goProbeTimeout, maxSockets,
@@ -66,13 +66,11 @@ import {
 } from "./modes/cargo.ts";
 import {
   baseType, filterDepsForMember, resolveWorkspaceMembers, parsePnpmWorkspace, pnpmCatalogEntries,
-  updatePnpmWorkspace, type WorkspaceMember,
+  trimYamlComment, updatePnpmWorkspace, type WorkspaceMember,
 } from "./utils/workspace.ts";
 import {
   compilePathPatterns, defaultExcludePaths, discoverFiles, isDependencyFile, passesPathFilters, type PathFilters,
 } from "./utils/files.ts";
-
-const allowedVersionsRe = /^(!?)\/(.*)\/(i?)$/;
 
 /** A sha pin whose comment names a branch or other moving ref, so only its digest ever moves. */
 const isDigestOnlyPin = (info: {isHash: boolean, comment: string}): boolean =>
@@ -151,11 +149,6 @@ const dependencyKey = (type: string, name: string, identity?: string) =>
   `${type}${fieldSep}${name}${identity === undefined ? "" : `${fieldSep}${identity}`}`;
 const manifestDependencyKey = (depType: string, typePrefix: string, name: string, identity?: string) =>
   dependencyKey(`${depType}${typePrefix}`, name, identity);
-
-const depBelongsToMember = (key: string, memberPath: string): boolean => {
-  const type = key.split(fieldSep)[0];
-  return type === (memberPath === "." ? baseType(type) : `${baseType(type)}|${memberPath}`);
-};
 
 const hasDeps = (deps: DepsByMode) => Object.values(deps).some(modeDeps => Object.keys(modeDeps).length > 0);
 
@@ -286,16 +279,13 @@ function buildOutput(deps: DepsByMode): Output {
 }
 
 function versionAllowedPredicate(mode: string, allowedVersions: string): (version: string, tag?: string) => boolean {
-  const regex = allowedVersionsRe.exec(allowedVersions);
-  if (regex) {
-    const versionRe = new RegExp(regex[2], regex[3]);
-    return (version, tag) => versionRe.test(tag ?? (mode === "go" ? `v${version}` : version)) !== Boolean(regex[1]);
-  }
-  if (mode === "pypi") return isPypiRange(allowedVersions) ? version => pypiSatisfies(version, allowedVersions) :
-    version => satisfies(valid(version) || coerceToVersion(version), allowedVersions);
-  if (!validRange(allowedVersions)) throw new Error(`Invalid ${mode} allowedVersions: ${allowedVersions}`);
-  if (mode === "docker") return version => satisfies(dockerTagVersion(version), allowedVersions);
-  return version => satisfies(version, allowedVersions);
+  const literal = parseRegexLiteral(allowedVersions);
+  if (literal) return (version, tag) => literal.regex.test(tag ?? (mode === "go" ? `v${version}` : version)) !== literal.negated;
+  if (mode === "pypi" && isPypiRange(allowedVersions)) return version => pypiSatisfies(version, allowedVersions);
+  const range = mode === "docker" ? allowedVersions.replace(/(?<!\d)0+(?=\d)/g, "") : allowedVersions;
+  if (!validRange(range)) throw new Error(`Invalid ${mode} allowedVersions: ${allowedVersions}`);
+  if (mode === "pypi") return version => satisfies(valid(version) || coerceToVersion(version), range);
+  return version => satisfies(mode === "docker" ? dockerTagVersion(version) : version, range);
 }
 
 function goVersionConstraints(
@@ -495,7 +485,6 @@ async function runUpdates(opts: UpdatesOptions): Promise<Output> {
   const maybeUrlDeps: Deps = {};
   const depIdentities: Record<string, Map<string, DependencyIdentity>> = {};
   const npmAliases = new Map<string, {name: string, range: string}>();
-  const pnpmWorkspaceOverrideKeys = new Map<string, string>();
   const errors: Array<DepError> = [];
   const addKeyError = (mode: string, key: string, err: unknown) => {
     const [type, name] = key.split(fieldSep);
@@ -680,24 +669,6 @@ async function runUpdates(opts: UpdatesOptions): Promise<Output> {
 
   type FileFilters = Awaited<ReturnType<typeof resolveDirConfig>>;
 
-  const pnpmWorkspaceOverrides = (content: string) => {
-    const entries: Array<{selector: string, value: string, lineNumber: number, valueIndex: number}> = [];
-    let inOverridesSection = false;
-    for (const [lineNumber, line] of content.split(/\r?\n/).entries()) {
-      const pair = /^(\s*)(?:"([^"]+)"|'([^']+)'|([^\s:#][^:#]*)):\s*(.*)$/.exec(line);
-      if (!pair) continue;
-      const indent = pair[1].length;
-      const key = (pair[2] ?? pair[3] ?? pair[4]).trim();
-      if (indent === 0) { inOverridesSection = key === "overrides"; continue; }
-      if (!inOverridesSection || !pair[5]) continue;
-      const trimmedValue = pair[5].replace(/\s#.*$/, "").trim();
-      const quoted = /^(['"])(.*)\1$/.exec(trimmedValue);
-      const value = quoted?.[2] ?? trimmedValue;
-      entries.push({selector: key, value, lineNumber, valueIndex: line.length - pair[5].length + Number(Boolean(quoted))});
-    }
-    return entries;
-  };
-
   function collectDockerRef(ref: DockerImageRef, relPath: string, filters: FileFilters): boolean {
     deps.docker ??= {};
     const key = dependencyKey(relPath, ref.fullImage, `${ref.tag}${ref.digest ? `@${ref.digest}` : ""}`);
@@ -797,17 +768,18 @@ async function runUpdates(opts: UpdatesOptions): Promise<Output> {
         const pair = walkYamlPair(line, yamlPath);
         if (!pair) continue;
         const {indent, key} = pair;
+        const value = unquote(trimYamlComment(pair.value).replace(/^&\S+\s+/, ""));
         const container = key === "container" && yamlPath.length === 2 && yamlPath[0].key === "jobs";
         const image = key === "image" && (
           yamlPath.length === 3 && yamlPath[0].key === "jobs" && yamlPath[2].key === "container" ||
-          yamlPath.length === 4 && yamlPath[0].key === "jobs" && yamlPath[2].key === "services"
+          yamlPath.length === 4 && yamlPath[0].key === "jobs" && yamlPath[2].key === "services" ||
+          yamlPath.length === 1 && yamlPath[0].key === "runs" && value.startsWith("docker://")
         );
         const uses = key === "uses" && (
           yamlPath.length === 3 && yamlPath[0].key === "jobs" && yamlPath[2].key === "steps" ||
           yamlPath.length === 2 && yamlPath[0].key === "runs" && yamlPath[1].key === "steps"
         );
-        if ((container || image || uses) && pair.value) {
-          const value = pair.value.replace(/\s#.*$/, "").trimEnd().replace(/^(['"])(.*)\1$/, "$2");
+        if (container || image || uses) {
           const ref = parseDockerImageRef(value);
           if (ref && collectDockerRef(ref, relPath, filters)) {
             workflowLines.add(lineNumber);
@@ -988,17 +960,8 @@ async function runUpdates(opts: UpdatesOptions): Promise<Output> {
       pnpmCatalogFiles.push({absPath: absFile, content, memberPath: workspaceManifestPath});
       for (const {type, name, value} of pnpmCatalogEntries(content)) {
         const key = manifestDependencyKey(type, typeSuffix, name);
-        if (canIncludeDep(mode, key, resolveDependencyIdentity(mode, npmTargetName(name, value), name), filters, type)) {
-          addNpmDep(key, name, value);
-        }
-      }
-      for (const {selector, value} of pnpmWorkspaceOverrides(content)) {
-        const type = "pnpm-workspace.overrides";
-        const key = manifestDependencyKey(type, typeSuffix, selector, JSON.stringify(selector));
-        if (!canIncludeDep(mode, key, resolveDependencyIdentity(mode, npmTargetName(resolutionsBasePackage(selector), value),
-          selector), filters, type)) continue;
-        pnpmWorkspaceOverrideKeys.set(key, selector);
-        addNpmDep(key, selector, value);
+        const identity = resolveDependencyIdentity(mode, npmTargetName(selectorName(type, name), value), name);
+        if (canIncludeDep(mode, key, identity, filters, type)) addNpmDep(key, name, value);
       }
 
       if (rootContent !== null && isSelectedManifest(rootPkgPath, rootPkgPath)) {
@@ -1324,7 +1287,7 @@ async function runUpdates(opts: UpdatesOptions): Promise<Output> {
           dep.oldDigest = ref;
           dep.newDigest = newCommitSha.substring(0, ref.length);
         } else {
-          if (newRef === ref) { delete deps.actions[key]; return; }
+          if (formatted === ref) { delete deps.actions[key]; return; }
           dep.new = newRef;
         }
         dep.info = infoUrl;
@@ -1338,19 +1301,23 @@ async function runUpdates(opts: UpdatesOptions): Promise<Output> {
   type VersionOpts = ReturnType<typeof resolveVersionOpts>;
 
   const resolveImage = async (ref: DockerImageRef, digest: string | null | undefined, opts: VersionOpts) => {
-    const [data] = await fetchDockerInfo(ref.fullImage, ctx);
-    const tagDate = (tag: string) => Object.hasOwn(data.tags, tag) ? data.tags[tag] : undefined;
+    let data = await fetchDockerInfo(ref.fullImage, ctx);
     const resolveDate = ref.registry ? (tag: string) => fetchRegistryTagDate(ref.fullImage, tag, ctx) : undefined;
-    const result = ref.digestOnly ? null : await findDockerVersion(
+    const find = () => findDockerVersion(
       filterVersionData(data, "docker", opts.allowedVersions).tags, ref.tag, opts.semvers, opts.cooldownDays, opts.now,
       opts.pinnedRange, opts.usePre, opts.useRel, resolveDate,
     );
+    let result = ref.digestOnly ? null : await find();
+    if (!result && data.truncated && !opts.cooldownDays && dockerTagVersion(ref.tag)) {
+      data = await fetchDockerInfo(ref.fullImage, ctx, true);
+      result = await find();
+    }
     const newTag = result?.newTag ?? ref.tag;
-    if (!result && (!digest ||
-      !passesCooldown(tagDate(newTag) || (opts.cooldownDays ? await resolveDate?.(newTag) : ""), opts.cooldownDays, opts.now))) return null;
+    const date = result?.date || (Object.hasOwn(data.tags, newTag) ? data.tags[newTag] : undefined);
+    if (!result && (!digest || opts.cooldownDays && !passesCooldown(date || await resolveDate?.(newTag), opts.cooldownDays, opts.now))) return null;
     const newDigest = digest ? await resolveDockerTagDigest(ref.fullImage, newTag) : null;
     return digest && !newDigest ? null : {
-      new: newTag, info: getDockerInfoUrl(ref), date: result?.date || tagDate(newTag),
+      new: newTag, info: getDockerInfoUrl(ref), date,
       ...(newDigest && {oldDigest: digest!, newDigest}),
     };
   };
@@ -1391,7 +1358,7 @@ async function runUpdates(opts: UpdatesOptions): Promise<Output> {
     const oldRefs = opts.allowDowngrade || opts.pinnedRange && !opts.pinNoDowngrade || fields.extractVersion ? [] : [value];
     const entries = await (kind === "releases" ? fetchForgeReleases : fetchActionTags)(apiUrl, owner, repo, ctx, oldRefs);
     if (!entries.length) throw new Error(`No ${kind} found for ${owner}/${repo}`);
-    const versioning = fields.versioning === "pep440" ? pep440Versioning : githubActionsVersioning;
+    const versioning = fields.versioning === "pep440" || /^v?\d+(?:\.\d+){3,}$/.test(value) ? pep440Versioning : githubActionsVersioning;
     const {byVersion, versions, allowedTags} = forgeVersionTags(entries, opts.allowedVersions,
       versioning, opts.usePre || versioning.isRangePrerelease(value), fields.extractVersion, true);
     const dateOf = (entry: ForgeEntry) => forgeDate(apiUrl, owner, repo, entry);
@@ -1402,7 +1369,7 @@ async function runUpdates(opts: UpdatesOptions): Promise<Output> {
       await pickDatedVersion(versions, selectOpts, version => dateOf(byVersion.get(version)!.entry));
     if (!picked) return null;
     const written = byVersion.get(picked.version)!.written;
-    const formatted = versioning === githubActionsVersioning ? formatActionVersion(written, value) : written;
+    const formatted = fields.versioning === "pep440" ? written : formatActionVersion(written, value);
     return {
       new: allowedTags.has(formatted) || !allowedTags.has(value) && allowedTags.values().some(tag => stripv(tag) === stripv(formatted)) ?
         formatted : written, // a value naming a tag stays an existing tag, a version keeps its v-prefix style
@@ -1477,25 +1444,12 @@ async function runUpdates(opts: UpdatesOptions): Promise<Output> {
     return errors.length ? {results: {}, errors} : {results: {}, message: "All dependencies are up to date."};
   }
 
-  const updatePnpmWorkspaceOverrideValues = (content: string, memberPath: string): string => {
-    const lines = content.split("\n");
-    const entries = new Map(pnpmWorkspaceOverrides(content).map(entry => [entry.selector, entry]));
-    for (const [key, selector] of pnpmWorkspaceOverrideKeys) {
-      const dep = deps.npm[key];
-      const entry = entries.get(selector);
-      if (!dep || !depBelongsToMember(key, memberPath) || !entry || entry.value !== (dep.oldOrig || dep.old)) continue;
-      const line = lines[entry.lineNumber];
-      lines[entry.lineNumber] = `${line.slice(0, entry.valueIndex)}${dep.new}${line.slice(entry.valueIndex + entry.value.length)}`;
-    }
-    return lines.join("\n");
-  };
-
   if (config.update) {
-    const updateMembers = (mode: string, members: WorkspaceMember[], updateFn: (content: string, deps: Deps, member: WorkspaceMember) => string) => {
+    const updateMembers = (mode: string, members: WorkspaceMember[], updateFn: (content: string, deps: Deps) => string) => {
       for (const member of members) {
         const localDeps = filterDepsForMember(deps[mode], member.memberPath);
         if (!Object.keys(localDeps).length) continue;
-        write(member.absPath, updateFn(member.content, localDeps, member));
+        write(member.absPath, updateFn(member.content, localDeps));
       }
     };
     const actionComments = new Map(actionDepInfos.map(info => [info.key, info.comment]));
@@ -1549,8 +1503,7 @@ async function runUpdates(opts: UpdatesOptions): Promise<Output> {
       } else if (mode === "cargo") {
         updateMembers(mode, [...cargoMemberFiles, ...(plainFiles.cargo ?? [])], updateCargoToml);
       } else if (mode === "npm") {
-        updateMembers(mode, pnpmCatalogFiles, (content, localDeps, member) =>
-          updatePnpmWorkspaceOverrideValues(updatePnpmWorkspace(content, localDeps), member.memberPath));
+        updateMembers(mode, pnpmCatalogFiles, updatePnpmWorkspace);
         updateMembers(mode, [...pnpmMemberFiles, ...(plainFiles.npm ?? [])], updatePackageJson);
       } else {
         updateMembers(mode, plainFiles[mode] ?? [], updatePyprojectToml);

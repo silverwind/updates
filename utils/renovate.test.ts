@@ -24,6 +24,11 @@ function expectImport(actual: Record<string, any>, {$disabled = [], $enabled = [
 
 afterAll(() => rmSync(root, {recursive: true, force: true}));
 
+const allowedRules = [
+  {matchDepNames: ["FluentAssertions"], allowedVersions: "(,8.0.0)"},
+  {matchPackageNames: ["__proto__"], allowedVersions: "^1"},
+];
+
 test.each([
   ["no config at all", null, null, {}],
   ["minimumReleaseAge, which needs --cooldown to opt in", "renovate.json", {minimumReleaseAge: "3 days"}, {}],
@@ -32,16 +37,8 @@ test.each([
     {packageRules: [{matchPackageNames: ["foo", "bar"], enabled: false}]}, {$disabled: ["foo", "bar"], $enabled: ["baz"]}],
   ["a disabled rule whose matchers are all negated", "renovate.json",
     {packageRules: [{matchPackageNames: ["!/^@types/"], enabled: false}]}, {$disabled: ["react"], $enabled: ["@types/node"]}],
-  ["allowedVersions", "renovate.json",
-    {packageRules: [{matchPackageNames: ["react"], allowedVersions: "^18.0.0"}]},
-    {pin: {react: "^18.0.0"}, pinNoDowngrade: true,
-      renovateVersionRules: [{matchPackageNames: ["react"], allowedVersions: "^18.0.0"}]}],
-  ["allowedVersions preserves a package named __proto__", "renovate.json",
-    {packageRules: [{matchPackageNames: ["__proto__"], allowedVersions: "^1"}]},
-    {pin: {["__proto__"]: "^1"}, pinNoDowngrade: true,
-      renovateVersionRules: [{matchPackageNames: ["__proto__"], allowedVersions: "^1"}]}],
-  ["PEP 440 allowedVersions without a pin", "renovate.json", {packageRules: [{matchPackageNames: ["requests"], allowedVersions: "~=2.31"}]},
-    {renovateVersionRules: [{matchPackageNames: ["requests"], allowedVersions: "~=2.31"}]}],
+  ["allowedVersions preserves __proto__ alongside a NuGet range", "renovate.json", {packageRules: allowedRules},
+    {pin: {["__proto__"]: "^1"}, pinNoDowngrade: true, renovateVersionRules: allowedRules}],
   ["later glob and regex allowedVersions rules replace literal pins", "renovate.json", {packageRules: [
     {matchPackageNames: ["react"], allowedVersions: "^18"},
     {matchPackageNames: ["*"], allowedVersions: "^19"},
@@ -165,19 +162,16 @@ test("a packageRule minimumReleaseAge applies globally and later null clears it"
     ]});
 });
 
-test("a subdirectory inherits the config of a parent directory", async () => {
+test("a subdirectory inherits its parent's .github config", async () => {
   const dir = makeDir();
-  writeFileSync(join(dir, "renovate.json"), JSON.stringify({ignoreDeps: ["foo"]}));
+  mkdirSync(join(dir, ".github"));
+  writeFileSync(join(dir, ".github/renovate.json"), JSON.stringify({ignoreDeps: ["@types/node"]}));
   mkdirSync(join(dir, "pkg"));
-  expect(await loadRenovateConfig(join(dir, "pkg"))).toEqual({exclude: [exact("foo")]});
+  expect(await loadRenovateConfig(join(dir, "pkg"))).toEqual({exclude: [exact("@types/node")]});
 });
 
-test.each([
-  ["invalid allowedVersions", {packageRules: [{matchPackageNames: ["foo"], allowedVersions: "not-a-range"}]},
-    "Invalid renovate allowedVersions: not-a-range"],
-  ["malformed JSON", "{bad json", "Unable to parse renovate config"],
-])("%s is rejected", async (_name, config, error) => {
+test("malformed JSON is rejected", async () => {
   const dir = makeDir();
-  writeFileSync(join(dir, "renovate.json"), typeof config === "string" ? config : JSON.stringify(config));
-  await expect(loadRenovateConfig(dir)).rejects.toThrow(error);
+  writeFileSync(join(dir, "renovate.json"), "{bad json");
+  await expect(loadRenovateConfig(dir)).rejects.toThrow("Unable to parse renovate config");
 });

@@ -168,7 +168,7 @@ const catalogYaml = `packages:
   - "packages/*"
 
 catalog:
-  react: ^18.0.0
+  react: &react ^18.0.0
   'prismjs': "^1.0.0"  # pinned
 
 catalogs:
@@ -176,7 +176,7 @@ catalogs:
     typescript: ^4.9.5
   legacy:
     react: ^17.0.0
-`;
+`.replaceAll("\n", "\r\n");
 
 test("pnpmCatalogEntries", () => {
   expect([catalogYaml, "packages:\n  - \"packages/*\"\n", "catalog: {react: ^18, vue: '~3'}\n", "catalogs: {web: {react: ^18}}\n"]
@@ -194,7 +194,7 @@ test("updatePnpmWorkspace", () => {
     [`catalog${fieldSep}prismjs`]: {old: "^1.0.0", new: "^1.30.0"},
     [`catalogs.tools${fieldSep}typescript`]: {old: "^4.9.5", new: "^5.9.2"},
     [`catalogs.legacy${fieldSep}react`]: {old: "^16.0.0", new: "^19.1.0"},
-  })).toBe(catalogYaml.replace("react: ^18.0.0", "react: ^19.1.0").replace('"^1.0.0"', '"^1.30.0"').replace("^4.9.5", "^5.9.2"));
+  })).toBe(catalogYaml.replace("&react ^18.0.0", "&react ^19.1.0").replace('"^1.0.0"', '"^1.30.0"').replace("^4.9.5", "^5.9.2"));
   expect(updatePnpmWorkspace(catalogYaml, {})).toBe(catalogYaml);
   expect(updatePnpmWorkspace("catalog: {react: ^18, vue: ~3}\n", {
     [`catalog${fieldSep}react`]: {old: "^18", new: "^19.1.0"},

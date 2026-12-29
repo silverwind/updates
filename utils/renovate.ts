@@ -2,11 +2,12 @@ import {join} from "node:path";
 import {readFile} from "node:fs/promises";
 import {parseJsonish} from "./json5.ts";
 import {validRange} from "./semver.ts";
-import {isPypiRange} from "../modes/pypi.ts";
-import {walkUp, patternToRegex, esc, getOrSet, tryOrNull} from "./utils.ts";
+import {walkUp, patternToRegex, esc, getOrSet, tryOrNull, parseRegexLiteral} from "./utils.ts";
 import type {Config} from "../config.ts";
 
 const daysPerUnit: Record<string, number> = {y: 365.25, w: 7, d: 1, h: 1 / 24, m: 1 / 1440, s: 1 / 86400, ms: 1 / 86400000};
+const renovateJsonNames = ["renovate.json", "renovate.jsonc", "renovate.json5"];
+const configNames = [...renovateJsonNames, ...renovateJsonNames.map(name => `.github/${name}`), ".renovaterc", ".renovaterc.json"];
 
 function parseRenovateDuration(value: unknown): number | undefined {
   if (value === null) return 0;
@@ -76,10 +77,8 @@ function compileRule(rule: Record<string, unknown>): {matchers: RenovateVersionR
 }
 
 function renovateRegex(value: string): RegExp | undefined {
-  const match = /^!?\/(.*)\/(i?)$/.exec(value);
-  if (!match) return undefined;
   try {
-    return new RegExp(match[1], match[2]);
+    return parseRegexLiteral(value)?.regex;
   } catch {
     return undefined;
   }
@@ -146,12 +145,8 @@ function applyRules(rules: Array<Record<string, unknown>>, inheritCooldown: bool
     if (days !== undefined) versionRule.cooldownDays = days;
 
     if (typeof rule.allowedVersions === "string") {
-      const allowedRange = validRange(rule.allowedVersions);
-      if (!allowedRange && !renovateRegex(rule.allowedVersions) && !isPypiRange(rule.allowedVersions)) {
-        throw new Error(`Invalid renovate allowedVersions: ${rule.allowedVersions}`);
-      }
       versionRule.allowedVersions = rule.allowedVersions;
-      if (allowedRange) for (const name of literals) pinCandidates.add(name);
+      if (validRange(rule.allowedVersions)) for (const name of literals) pinCandidates.add(name);
     }
     if (versionRule.allowedVersions || versionRule.cooldownDays !== undefined) versionRules.push(versionRule);
   }
@@ -203,7 +198,7 @@ export async function loadRenovateConfig(
   rootDir: string, opts: RenovateImportOptions = {},
 ): Promise<Partial<Config>> {
   const found = await walkUp(rootDir, async dir => {
-    for (const filename of ["renovate.json", "renovate.jsonc", "renovate.json5"]) {
+    for (const filename of configNames) {
       const path = join(dir, filename);
       const text = await tryOrNull(readFile(path, "utf8"));
       if (text === null) continue;

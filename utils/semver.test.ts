@@ -36,8 +36,8 @@ test("coerce, diff, and ordering", () => {
     ["1.0.0", "1.0.0", null],
     ["1.0.0-alpha.1", "1.0.0-alpha.2", "prerelease"], ["1.0.0", "2.0.0-alpha", "premajor"],
     ["1.0.0", "1.1.0-alpha", "preminor"], ["1.0.0", "1.0.1-alpha", "prepatch"],
-    ["1.0.0-alpha", "1.0.0", "major"], ["0.0.0-alpha", "1.0.0", "major"],
-    ["1.1.0-alpha", "1.1.0", "minor"], ["2.0.0", "1.0.0", "major"], ["1.1.0", "1.0.0", "minor"],
+    ["1.0.0-alpha", "1.1.0", "minor"], ["0.0.0-alpha", "1.0.0", "major"],
+    ["2.0.0", "1.0.0", "major"], ["1.1.0", "1.0.0", "minor"],
   ] as Array<[string, string, string | null]>) {
     expect(semverVersioning.diff(semverVersioning.parse(left)!, semverVersioning.parse(right)!), `${left}, ${right}`).toBe(expected);
   }

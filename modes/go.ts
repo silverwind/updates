@@ -4,7 +4,7 @@ import {basename, dirname, join, resolve} from "node:path";
 import {existsSync, globSync, readFileSync, realpathSync} from "node:fs";
 import {
   dedupe, fieldSep, stripv, getSubDir, normalizeUrl, redactUrlCredentials, goPseudoVersionRe,
-  fetchWithRetry, defaultApiUrls, getFetchOpts, isVersionPrerelease, passesCooldown, throwFetchError,
+  fetchWithRetry, defaultApiUrls, getFetchOpts, isGoPseudoVersion, isVersionPrerelease, passesCooldown, throwFetchError,
   type Deps, type GoProxyEntry, type ModeContext, type PackageInfo,
 } from "./shared.ts";
 import {gt, valid} from "../utils/semver.ts";
@@ -198,7 +198,7 @@ type GoModuleLookup = {
   latest: ProbeResult | null,
   fallback: (excluded: Set<string> | undefined, constraints?: GoVersionConstraints) => Promise<ProbeResult | null>,
 };
-const maxDateLookups = 3;
+const maxDateLookups = 20;
 
 async function fetchGoModuleInfo(
   name: string, currentVersion: string, excludes: GoExcludes,
@@ -210,10 +210,13 @@ async function fetchGoModuleInfo(
   const lookup = async (path: string, kind: GoFetchKind): Promise<GoLookupResult | null> => {
     const {latest, fallback} = await load(path, kind);
     const excluded = excludes.get(path);
-    const base = latest && !excluded?.has(latest.Version) ? latest : await fallback(excluded);
-    const result = !base || !constraints || constraints.accepts(stripv(base.Version)) ||
-      !constraints.pinAllowsDowngrade && !gt(base.Version, currentVersion) ? base :
-      await tryOrNull(fallback(excluded, constraints)) ?? (kind === "probe" ? {...base, accepted: false} : base);
+    let result: GoLookupResult | null = latest && !excluded?.has(latest.Version) ? latest : await fallback(excluded);
+    if (result && constraints && (constraints.pinAllowsDowngrade || stripv(result.Version) !== stripv(currentVersion))) {
+      const accepted = constraints.accepts(stripv(result.Version));
+      const listed = accepted && !isGoPseudoVersion(result.Version) ? null : await tryOrNull(fallback(excluded, constraints));
+      if (listed && (constraints.pinAllowsDowngrade || gt(listed.Version, currentVersion))) result = listed;
+      else if (!accepted && kind === "probe") result = {...result, accepted};
+    }
     if (!result || passes(result)) return result;
     const skipped = new Set(excluded);
     for (let older: ProbeResult | null = result, lookups = 0; older && lookups < maxDateLookups; lookups++) {
@@ -345,16 +348,19 @@ export function pickGoListVersion(
 }
 
 async function fetchGoList(
-  ctx: ModeContext, kind: GoFetchKind, base: string, path: string, excluded = new Set<string>(),
-  constraints?: GoVersionConstraints,
+  ctx: ModeContext, kind: GoFetchKind, base: string, path: string, currentVersion: string, latest: ProbeResult | null,
+  excluded = new Set<string>(), constraints?: GoVersionConstraints,
 ): Promise<ProbeResult | null> {
+  const isUsable = ({Version}: GoListVersion) => // proxies also list retracted versions, `@latest` skips them
+    !latest || isGoPseudoVersion(latest.Version) || !gt(Version, latest.Version) ||
+    isVersionPrerelease(Version) && Number.parseInt(stripv(Version)) === Number.parseInt(stripv(currentVersion));
   const encoded = encodeGoModulePath(path);
   const list = await dedupe(goListsByCtx, ctx, `${kind}${fieldSep}${base}/${path}`, async () => {
     const res = await fetchGoProxy(ctx, kind, `${base}/${encoded}/@v/list`, path, base);
     return res && {versions: parseGoList(await res.text()), picks: new Map()};
   });
   const best = list && getOrSet(getOrSet(list.picks, constraints?.accepts, () => new Map()),
-    Array.from(excluded).sort().join(fieldSep), () => pickGoVersion(list.versions, extractGoMajor(path, 0), excluded, constraints));
+    Array.from(excluded).sort().join(fieldSep), () => pickGoVersion(list.versions.filter(isUsable), extractGoMajor(path, 0), excluded, constraints));
   if (!best) return null;
   if (best.Time) return {...best, path};
   const infoUrl = `${base}/${encoded}/@v/${encodeGoModulePath(best.Version)}.info`;
@@ -373,7 +379,7 @@ function fetchGoProxyModule(
   return fetchGoModuleInfo(name, currentVersion, excludes, async (path, kind) => {
     const [latest, primaryLatest] = await Promise.all([fetchGoLatest(ctx, kind, base, path), primaryLatestPromise]);
     return {latest, fallback: (excluded, versionConstraints) => !latest && primaryLatest ? Promise.resolve(null) :
-      fetchGoList(ctx, kind, base, path, excluded, versionConstraints)};
+      fetchGoList(ctx, kind, base, path, currentVersion, latest, excluded, versionConstraints)};
   }, constraints);
 }
 
@@ -476,9 +482,9 @@ export function rewriteGoImportPaths(content: string, rewrites: Map<string, stri
   const addImport = (value: string, start: number): boolean => {
     if (!`"'\``.includes(value[0])) return false;
     if (value[0] === "'") return true;
-    const path = value.slice(1, -1);
-    const match = entries.find(([oldPath]) => path === oldPath || path.startsWith(`${oldPath}/`));
-    if (match) replacements.push({start: start + 1, end: start + value.length - 1, value: `${match[1]}${path.slice(match[0].length)}`});
+    const path = `${value.slice(1, -1)}/`;
+    const match = entries.find(([oldPath]) => path.startsWith(`${oldPath}/`) && !/^\/v(?:[2-9]|\d{2,})\//.test(path.slice(oldPath.length)));
+    if (match) replacements.push({start: start + 1, end: start + value.length - 1, value: `${match[1]}${path.slice(match[0].length, -1)}`});
     return true;
   };
 

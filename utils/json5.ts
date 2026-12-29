@@ -28,31 +28,16 @@ export function parseJsonish(text: string): unknown {
   while (i < n) {
     const ch = text[i];
 
-    if (ch === '"') {
-      const start = i++;
-      while (i < n) {
-        const c = text[i++];
-        if (c === "\\") i++;
-        else if (c === '"') break;
-      }
-      out += text.slice(start, i);
-      continue;
-    }
-
-    if (ch === "'") {
+    if (ch === '"' || ch === "'") {
       out += '"';
       i++;
       while (i < n) {
-        const c = text[i];
+        const c = text[i++];
+        if (c === ch) { out += '"'; break; }
         if (c === "\\") {
-          if (text[i + 1] === "'") out += "'";
-          else if (text[i + 1] !== "\n") out += text.slice(i, i + 2);
-          i += 2;
-          continue;
-        }
-        i++;
-        if (c === "'") { out += '"'; break; }
-        out += c === '"' ? '\\"' : c;
+          const escaped = text[i++];
+          if (escaped !== "\n") out += escaped === "'" ? escaped : c + escaped;
+        } else out += c === '"' ? '\\"' : c;
       }
       continue;
     }

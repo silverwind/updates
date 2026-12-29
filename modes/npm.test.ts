@@ -95,7 +95,7 @@ test("package selector normalization", () => {
   for (const [selector, expected] of [
     ["@babel/core", "@babel/core"], ["config/glob", "glob"], ["**/@angular/cli", "@angular/cli"], ["@cypress/request/qs@~6.14.1", "qs"],
     ["foo/bar@1.0.0", "bar"], ["@verdaccio/core/ajv@8.17.1", "ajv"], ["foo/@babel/core@7.0.0", "@babel/core"], ["parent@^1>child@^2", "child"],
-    ["@scope/parent>@other/child@^2", "@other/child"], ["semver@>=7.0.0 <7.5.2", "semver"], ["foo@>1", "foo"],
+    ["@scope/parent>@other/child@^2", "@other/child"], ["semver@>=7.0.0 <7.5.2", "semver"], ["foo@>1", "foo"], ["vitest>vite:peer", "vite"],
   ]) expect(resolutionsBasePackage(selector)).toBe(expected);
   expect(["^5", "^5.9", "^5.9.3", ">=1.0.0 <2.0.0"].map(normalizeRange)).toEqual(["^5.0.0", "^5.9.0", "^5.9.3", ">=1.0.0 <2.0.0"]);
 });
@@ -140,20 +140,20 @@ const textRes = (body: unknown) => Promise.resolve({ok: true, text: () => Promis
 const jsonRes = (body: unknown) => Promise.resolve({ok: true, json: () => Promise.resolve(body), headers: new Headers()});
 const tempDir = () => mkdtempSync(join(tempRoot, "dir-"));
 
-test("fetchJsrInfo preserves __proto__ versions and timestamps", async () => {
-  const jsrData = {latest: "1.0.0", versions: {
+test.each([0, 16384])("fetchJsrInfo excludes yanked versions with %i padding", async (padding) => {
+  const jsrData = {latest: "1.0.0", padding: " ".repeat(padding), versions: {
     "1.0.0": {createdAt: "2025-01-01T00:00:00Z"}, "0.9.0": {createdAt: "2024-06-01T00:00:00Z"},
+    "0.225.0": {yanked: true},
     ["__proto__"]: {createdAt: "2024-01-01T00:00:00Z"},
   }};
   const ctx = modeCtx({jsrApiUrl: "https://jsr.io", doFetch: () => textRes(jsrData)});
-  const [data, registry] = await fetchJsrInfo("@std/semver", ctx);
+  const [data, registry] = await fetchJsrInfo("@std/assert", ctx);
   expect(registry).toBe("https://jsr.io");
-  expect(data).toMatchObject({name: "@std/semver", "dist-tags": {latest: "1.0.0"}, time: {"1.0.0": "2025-01-01T00:00:00Z"}});
+  expect(data).toMatchObject({name: "@std/assert", "dist-tags": {latest: "1.0.0"}});
   expect(Object.keys(data.versions)).toEqual(["1.0.0", "0.9.0", "__proto__"]);
   expect(Object.getPrototypeOf(data.versions)).toBe(Object.prototype);
   expect(Object.getPrototypeOf(data.time)).toBe(Object.prototype);
-  expect(Object.hasOwn(data.time, "__proto__")).toBe(true);
-  expect(data.time).toMatchObject({["__proto__"]: "2024-01-01T00:00:00Z"});
+  expect(data.time).toStrictEqual({"1.0.0": "2025-01-01T00:00:00Z", "0.9.0": "2024-06-01T00:00:00Z", ["__proto__"]: "2024-01-01T00:00:00Z"});
   expect((await rejection(fetchJsrInfo("noscopepkg", {} as ModeContext)))?.message).toMatch("Invalid JSR package name");
   const failureCtx = modeCtx({jsrApiUrl: "https://jsr.io",
     doFetch: () => Promise.resolve({ok: false, status: 404, statusText: "Not Found"})});

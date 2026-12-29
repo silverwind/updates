@@ -125,6 +125,7 @@ test.each([
     String.raw`"req\u0075ests>=2.28.0; os_name == \"nt\""`],
   ["extras and marker", `pytest[testing] >= 7.0.0 ; python_version >= "3.9"`, "7.0.0", "8.3.4", `pytest[testing] >= 8.3.4 ; python_version >= "3.9"`],
   ["parenthesised specifier", "packaging (==20.0.0)", "20.0.0", "24.2", "packaging (==24.2)"],
+  ["wildcard pin", "mypy==2.4.*; sys_platform != 'cygwin'", "2.4.*", "2.5.0", "mypy==2.5.*; sys_platform != 'cygwin'"],
   ["cap the new version satisfies", "sphinx>=7.0.0,<8", "7.0.0", "7.4.7", "sphinx>=7.4.7,<8"],
   ["violated cap raised at its own precision", "sphinx>=7.0.0,<8", "7.0.0", "8.2.0", "sphinx>=8.2.0,<9"],
   ["violated two-part cap", "sphinx >=7.0.0, <8.0", "7.0.0", "8.2.0", "sphinx >=8.2.0, <8.3"],

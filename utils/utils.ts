@@ -29,6 +29,8 @@ export function shortenPair(oldValue: string, newValue: string, shorten: (value:
   return oldShort === newShort ? {old: fallback(oldValue), new: fallback(newValue)} : {old: oldShort, new: newShort};
 }
 
+export const unquote = (value: string): string => value.replace(/^(['"])(.*)\1$/, "$2");
+
 const pep508Re = /^(\s*)([A-Za-z0-9][A-Za-z0-9._-]*)(\s*)((?:\[[^\]]*\])?)(\s*)(.*)$/;
 const pep508ParenRe = /^(\s*\()([^)]*)(\)\s*)$/;
 const pep440SpecifierRe = /^(\s*)(===|==|!=|~=|<=|>=|<|>)(\s*)(\S+)(\s*)$/;
@@ -69,13 +71,14 @@ export function parsePep508(text: string): Pep508 | null {
   };
 }
 
-export function serializePep508({head, open, close, marker}: Pep508, specifiers: Array<Pep508Specifier>): string {
-  const set = specifiers.map(({lead, op, sep, version, trail}) => `${lead}${op}${sep}${version}${trail}`).join(",");
+export function serializePep508({head, open, close, marker, specifiers}: Pep508): string {
+  const set = specifiers!.map(({lead, op, sep, version, trail}) => `${lead}${op}${sep}${version}${trail}`).join(",");
   return `${head}${open}${set}${close}${marker}`;
 }
 
 export function anchorSpecifier(specifiers: Array<Pep508Specifier>): Pep508Specifier | undefined {
-  return specifiers.find(({op, version}) => lowerBoundOps.has(op) && plainVersionRe.test(version));
+  return specifiers.find(({op, version}) => lowerBoundOps.has(op) && plainVersionRe.test(version)) ??
+    specifiers.find(({op, version}) => op === "==" && plainVersionRe.test(version.replace(/\.\*$/, "")));
 }
 
 export function parseUvDependencies(specs: Array<unknown>): Array<{name: string, version: string, spec: string}> {
@@ -388,17 +391,19 @@ function matchGlob(tokens: Array<GlobToken>, value: string): boolean {
   return matchSequence(tokens, 0).has(value.length);
 }
 
+export function parseRegexLiteral(value: string): {negated: boolean, regex: RegExp} | null {
+  const match = /^(!?)\/(.*)\/(i?)$/.exec(value);
+  return match && {negated: Boolean(match[1]), regex: new RegExp(match[2], match[3])};
+}
+
 export function patternToRegex(pattern: string | RegExp): RegExp {
   if (pattern instanceof RegExp) {
     return /[gy]/.test(pattern.flags) ? new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, "")) : pattern;
   }
-  const match = /^(!?)\/(.*)\/(i?)$/.exec(pattern);
-  if (match) {
-    try {
-      const compiled = new RegExp(match[2], match[3]);
-      return match[1] ? new PredicateRegExp(pattern, value => !compiled.test(value)) : compiled;
-    } catch {}
-  }
+  try {
+    const literal = parseRegexLiteral(pattern);
+    if (literal) return literal.negated ? new PredicateRegExp(pattern, value => !literal.regex.test(value)) : literal.regex;
+  } catch {}
   let negateCount = 0;
   while (pattern[negateCount] === "!" && pattern[negateCount + 1] !== "(") negateCount++;
   const negated = negateCount % 2 === 1;

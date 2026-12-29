@@ -109,28 +109,25 @@ export function pypiSatisfies(version: string, range: string): boolean {
 
 export function updateRequirement(text: string, oldValue: string, newValue: string): string | null {
   const parsed = parsePep508(text);
-  const oldParsed = parsePep440(oldValue);
+  const oldParsed = parsePep440(oldValue.replace(/\.\*$/, ""));
   const newParsed = parsePep440(newValue);
   if (!parsed?.specifiers || !oldParsed || !newParsed) return null;
-  const specifiers = parsed.specifiers;
-  const anchor = anchorSpecifier(specifiers);
+  const anchor = anchorSpecifier(parsed.specifiers);
   if (anchor?.version !== oldValue) return null;
-  for (const specifier of specifiers) {
-    if (specifier === anchor) {
-      const releaseLength = specifier.op === "~=" ? oldParsed.release.length : newParsed.release.length;
-      specifier.version = specifier.op === "==" || specifier.op === "===" ? newValue : orderedVersion(newParsed, releaseLength);
-    } else if (specifierAllows(newParsed, specifier)) {
-      continue;
-    } else {
-      const cap = parsePep440(specifier.version);
-      if (specifier.op === "<" && cap) specifier.version = raisedUpperBound(cap, oldParsed, newParsed);
-      else if (specifier.op === "<=") specifier.version = orderedVersion(newParsed);
-      else if (specifier.op === "~=" && cap?.epoch === newParsed.epoch) specifier.version = orderedVersion(newParsed, cap.release.length);
-      else return null;
-    }
+  if (oldValue.endsWith(".*")) anchor.version = `${oldParsed.release.map((_part, idx) => newParsed.release[idx] ?? 0).join(".")}.*`;
+  else if (anchor.op === "==" || anchor.op === "===") anchor.version = newValue;
+  else anchor.version = orderedVersion(newParsed, anchor.op === "~=" ? oldParsed.release.length : undefined);
+  if (!specifierAllows(newParsed, anchor)) return null;
+  for (const specifier of parsed.specifiers) {
+    if (specifier === anchor || specifierAllows(newParsed, specifier)) continue;
+    const cap = parsePep440(specifier.version);
+    if (specifier.op === "<" && cap) specifier.version = raisedUpperBound(cap, oldParsed, newParsed);
+    else if (specifier.op === "<=") specifier.version = orderedVersion(newParsed);
+    else if (specifier.op === "~=" && cap?.epoch === newParsed.epoch) specifier.version = orderedVersion(newParsed, cap.release.length);
+    else return null;
     if (!specifierAllows(newParsed, specifier)) return null;
   }
-  return serializePep508(parsed, specifiers);
+  return serializePep508(parsed);
 }
 
 function splitTomlPath(text: string): Array<string> {

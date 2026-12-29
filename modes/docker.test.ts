@@ -3,7 +3,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {updates} from "../api.ts";
 import {
-  dockerExactFileNames, dockerImageNames, dockerTagVersion, extractDockerRefs, fetchDockerHubTags, fetchDockerInfo,
+  dockerExactFileNames, dockerImageNames, dockerTagVersion, extractDockerRefs, fetchDockerInfo,
   fetchDockerTagDigest, filterStableTags, findDockerVersion, getDockerInfoUrl, isComposeFile, isDockerfile,
   isDockerFileName, parseDockerImageRef, parseDockerTag, updateComposeFile, updateDockerfile, updateWorkflowDockerImages,
 } from "./docker.ts";
@@ -178,8 +178,10 @@ test("findDockerVersion keeps the authored precision", async () => {
 test("findDockerVersion ignores tags from another versioning scheme", async () => {
   const tagMap = {"3": "2026-06-16", "3.24": "2026-06-16", "3.24.1": "2026-06-16", "20260127": "2026-01-28"};
   expect(await findDockerVersion(tagMap, "3.24", allSemvers)).toBeNull();
-  expect(await findDockerVersion(tagMap, "3", allSemvers)).toBeNull();
+  expect(await findDockerVersion({"2027": "2026-12-27", "20260127": tagMap["20260127"]}, "2", allSemvers)).toBeNull();
+  expect(await findDockerVersion({"2026.6.0": "2026-06-16"}, "10.8.0", allSemvers)).toEqual({newTag: "2026.6.0", date: "2026-06-16"});
   expect(await findDockerVersion(tagMap, "20251224", allSemvers)).toEqual({newTag: "20260127", date: "2026-01-28"});
+  expect(await findDockerVersion({...tagMap, "250101": "2025-01-01"}, "240101", allSemvers)).toEqual({newTag: "250101", date: "2025-01-01"});
   expect(await findDockerVersion({"9": "2020-01-01", "10": "2020-06-01"}, "9", allSemvers)).toEqual({newTag: "10", date: "2020-06-01"});
   expect(await findDockerVersion({"20260127": "2026-01-27", "9999999999999999999": "2026-02-01"}, "20260127", allSemvers)).toBeNull();
 });
@@ -284,6 +286,9 @@ test.each([
     `ARG VERSION=20\nFROM --platform=$BUILDPLATFORM \\\n  node:${argVersion}\n`],
   ["updateDockerfile rewrites an ARG and digest atomically", updateDockerfile,
     `ARG VERSION=18\nFROM node:${argVersion}@${oldDigest}\n`, "node", nodeDigestDep, `ARG VERSION=20\nFROM node:${argVersion}@${newDigest}\n`],
+  ["updateDockerfile rewrites separate tag and digest ARGs", updateDockerfile,
+    `ARG VERSION=18\nARG DIGEST=${oldDigest}\nFROM node:${argVersion}@$DIGEST\nFROM node:18@$DIGEST\nARG MINOR=8\nFROM node:1$MINOR@${oldDigest}\n`, "node", nodeDigestDep,
+    `ARG VERSION=20\nARG DIGEST=${newDigest}\nFROM node:${argVersion}@$DIGEST\nFROM node:20@$DIGEST\nARG MINOR=8\nFROM node:1$MINOR@${oldDigest}\n`],
   ["updateDockerfile rewrites a literal tag and digest after a registry ARG", updateDockerfile,
     `ARG REGISTRY=docker.io\nFROM \${REGISTRY}/library/node:18@${oldDigest}\n`, "docker.io/library/node", nodeDigestDep,
     `ARG REGISTRY=docker.io\nFROM \${REGISTRY}/library/node:20@${newDigest}\n`],
@@ -308,62 +313,57 @@ test("updateDockerfile rewrites one image at several tags without cascading", ()
 
 const hubCtx = (doFetch: (url: string) => Promise<any>, extra: Record<string, unknown> = {}): ModeContext =>
   ({dockerApiUrl: "https://hub.docker.com", fetchTimeout, doFetch, ...extra} as unknown as ModeContext);
+const nodeTags = async (ctx: ModeContext) => (await fetchDockerInfo("node", ctx)).tags;
 const hubBody = (body: any) => () => Promise.resolve(Response.json(body));
-const hubPages = (pages: Record<string, any>, seen: Array<string> = []) => (url: string) => {
-  const page = /page=\d+/.exec(url)![0];
-  seen.push(page);
-  return hubBody(pages[page] ?? {count: 0, results: []})();
-};
 
-test.each([
-  ["reads tag_last_pushed", [{name: "18", tag_last_pushed: "2024-01-01"}, {name: "20", tag_last_pushed: "2024-06-01"}],
-    {"18": "2024-01-01", "20": "2024-06-01"}],
-  ["falls back to last_updated", [{name: "18", last_updated: "2024-01-01"}], {"18": "2024-01-01"}],
-  ["preserves __proto__ tags", [{name: "__proto__", tag_last_pushed: "2024-01-01"}],
-    Object.fromEntries([["__proto__", "2024-01-01"]])],
-])("fetchDockerHubTags %s", async (_name, results, expected) => {
-  const ctx = hubCtx(hubBody({count: results.length, results}));
-  const tags = await fetchDockerHubTags("library", "node", ctx);
-  expect(tags).toEqual(expected);
-  expect(Object.getPrototypeOf(tags)).toBe(Object.prototype);
+test("fetchDockerInfo prefers push dates and preserves __proto__ tags", async () => {
+  const ctx = hubCtx(hubBody({count: 2, results: [
+    {name: "18", tag_last_pushed: "2024-01-01", last_updated: "2024-06-01"},
+    {name: "__proto__", last_updated: "2024-06-01"},
+  ]}));
+  expect(await nodeTags(ctx)).toStrictEqual({"18": "2024-01-01", ["__proto__"]: "2024-06-01"});
 });
 
-test("fetchDockerHubTags walks past pages older than the authored tag", async () => {
+test("fetchDockerInfo walks past pages older than the authored tag", async () => {
   const fetched: Array<string> = [];
-  const ctx = hubCtx(hubPages({
-    "page=1": {count: 400, results: [{name: "18", tag_last_pushed: "2026-01-01"}]},
-    "page=2": {count: 400, results: [{name: "17", tag_last_pushed: "2025-06-01"}]},
-    "page=3": {count: 400, results: [{name: "16", tag_last_pushed: "2025-01-01"}]},
-    "page=4": {count: 400, results: [{name: "20", tag_last_pushed: "2024-06-01"}]},
-  }, fetched), {concurrency: 1});
-
-  const tags = await fetchDockerHubTags("library", "node", ctx);
-  expect(fetched).toEqual(["page=1", "page=2", "page=3", "page=4"]);
-  expect(await findDockerVersion(tags, "18", allSemvers)).toEqual({newTag: "20", date: "2024-06-01"});
+  const ctx = hubCtx(url => {
+    const page = new URL(url).searchParams.get("page")!;
+    fetched.push(page);
+    const [name, date] = page === "1" ? ["18", "2026-01-01"] : ["20", "2024-06-01"];
+    return hubBody({count: 200, results: [{name, tag_last_pushed: date}]})();
+  });
+  expect(await findDockerVersion(await nodeTags(ctx), "18", allSemvers)).toEqual({newTag: "20", date: "2024-06-01"});
+  expect(fetched).toEqual(["1", "2"]);
 });
 
-test("fetchDockerHubTags fetches at most 10 pages of 100 and keeps pages before a failed one", async () => {
+test("fetchDockerInfo merges registry tags into a truncated Hub list", async () => {
   const fetched = new Set<string>();
   const ctx = hubCtx((url: string) => {
+    if (url.startsWith("https://registry-1.docker.io/")) return hubBody({tags: ["18-alpine3.18", "22-alpine3.18"]})();
     const params = new URL(url).searchParams;
     fetched.add(`${params.get("page_size")}:${params.get("page")}`);
     const page = Number(params.get("page"));
     if (page === 7) return Promise.resolve({ok: false, status: 500, statusText: "Internal Server Error"});
-    return hubBody({count: 1000000, results: [{name: String(page)}]})();
+    return hubBody({count: 9454, results: page === 1 ?
+      [{name: "18-alpine3.18", last_updated: "2025-01-01", digest: oldDigest}] : [{name: String(page)}]})();
   }, {noCache: true});
-  expect(Object.keys(await fetchDockerHubTags("library", "bounded", ctx))).toEqual(["1", "2", "3", "4", "5", "6"]);
-  expect([...fetched].toSorted()).toEqual(Array.from({length: 10}, (_, index) => `100:${index + 1}`).toSorted());
+  expect((await fetchDockerInfo("node", ctx)).truncated).toBe(true);
+  expect((await fetchDockerInfo("node", ctx, true)).tags)
+    .toEqual({"18-alpine3.18": "2025-01-01", "2": "", "3": "", "4": "", "5": "", "6": "", "22-alpine3.18": ""});
+  expect(await fetchDockerTagDigest("node", "18-alpine3.18", ctx)).toBe(oldDigest);
+  expect(fetched).toEqual(new Set(Array.from({length: 10}, (_, index) => `100:${index + 1}`)));
+  expect((await fetchDockerInfo("node", {...ctx, dockerApiUrl: "https://mirror.test"})).truncated).toBe(false);
 });
 
-test("fetchDockerHubTags reports registry failures instead of no update", async () => {
+test("fetchDockerInfo reports registry failures instead of no update", async () => {
   const ctxFor = (res: any) => hubCtx(() => typeof res === "function" ? res() : Promise.resolve(res));
-  expect(await fetchDockerHubTags("library", "node", ctxFor({ok: false, status: 404, statusText: "Not Found"}))).toEqual({});
-  expect(await fetchDockerHubTags("library", "node", ctxFor({ok: false, status: 401, statusText: "Unauthorized"}))).toEqual({});
-  expect((await rejection(fetchDockerHubTags("library", "node", ctxFor({ok: false, status: 429, statusText: "Too Many Requests"}))))?.message)
+  expect(await nodeTags(ctxFor({ok: false, status: 404, statusText: "Not Found"}))).toEqual({});
+  expect(await nodeTags(ctxFor({ok: false, status: 401, statusText: "Unauthorized"}))).toEqual({});
+  expect((await rejection(nodeTags(ctxFor({ok: false, status: 429, statusText: "Too Many Requests"}))))?.message)
     .toMatch("Received 429 Too Many Requests");
-  expect((await rejection(fetchDockerHubTags("library", "node", ctxFor({ok: false, status: 500, statusText: "Internal Server Error"}))))?.message)
+  expect((await rejection(nodeTags(ctxFor({ok: false, status: 500, statusText: "Internal Server Error"}))))?.message)
     .toMatch("Received 500 Internal Server Error");
-  expect((await rejection(fetchDockerHubTags("library", "node", ctxFor(() => Promise.reject(new Error("connect ECONNREFUSED"))))))?.message)
+  expect((await rejection(nodeTags(ctxFor(() => Promise.reject(new Error("connect ECONNREFUSED"))))))?.message)
     .toMatch("ECONNREFUSED");
 });
 
@@ -387,11 +387,11 @@ test("fetchDockerTagDigest returns the registry digest and reports failures", as
   expect(urls.at(-1)).toBe("https://hub.docker.com/v2/repositories/library/node/tags/22");
 });
 
-test("docker digest lookup errors are isolated per dependency", async () => {
+test("Docker Hub fallback works alongside a digest error", async () => {
   const dir = await mkdtemp(join(tmpdir(), "updates-docker-digest-error-"));
   const file = join(dir, "Dockerfile");
   await writeFile(file, `FROM broken:1@${oldDigest}\nFROM healthy:1\n`);
-  const registryUrl = "https://registry.test";
+  const registryUrl = "https://hub.docker.com";
   const tags = {count: 2, results: [
     {name: "2", tag_last_pushed: "2025-01-02T00:00:00Z"},
     {name: "1", tag_last_pushed: "2025-01-01T00:00:00Z"},
@@ -399,6 +399,8 @@ test("docker digest lookup errors are isolated per dependency", async () => {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (input: string | URL | Request): Promise<Response> => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+    if (url.pathname === "/v2/library/healthy/tags/list") return Promise.resolve(Response.json({tags: ["1", "2"]}));
+    if (url.pathname.endsWith("/healthy/tags")) return Promise.resolve(Response.json({count: 1001, results: [tags.results[1]]}));
     if (url.pathname.endsWith("/tags")) return Promise.resolve(Response.json(tags));
     if (url.pathname === "/v2/repositories/library/broken/tags/2") {
       return Promise.resolve(new Response(null, {status: 500, statusText: "Internal Server Error"}));
@@ -421,11 +423,6 @@ test("docker digest lookup errors are isolated per dependency", async () => {
   }
 });
 
-test("fetchDockerInfo library image", async () => {
-  const ctx = hubCtx(hubBody({count: 1, results: [{name: "18", tag_last_pushed: "2024-01-01"}]}));
-  expect((await fetchDockerInfo("node", ctx))[0]).toEqual({name: "node", tags: {"18": "2024-01-01"}});
-});
-
 test("filterStableTags drops the ubuntu development series", () => {
   const tags: Record<string, string> = {
     "22.04": "2026-08-04", "24.04": "2026-08-04", "26.04": "2026-08-04",
@@ -437,36 +434,30 @@ test("filterStableTags drops the ubuntu development series", () => {
   expect(filterStableTags("node", tags, now)).toBe(tags);
 });
 
-test("fetchDockerInfo preserves __proto__ tags across registry pages after its token challenge", async () => {
+test("fetchDockerInfo retries page size and follows registry pagination", async () => {
   const requests: Array<string> = [];
-  const respond = (url: string, authorization?: string) => {
-    if (url.startsWith("https://ghcr.io/token")) return Response.json({token: "t"});
-    if (!authorization) {
-      return new Response(null, {status: 401, headers: {"www-authenticate": 'Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:owner/repo:pull"'}});
-    }
-    if (url.includes("last=")) {
-      return Response.json({tags: ["1.1.0", "1.2.0"], manifest: {
-        "sha256:a": {tag: ["1.1.0"], timeUploadedMs: "1767225600000", timeCreatedMs: "-62135596800000"},
-        "sha256:b": {tag: ["1.2.0"], timeCreatedMs: "0"},
-      }});
-    }
-    return Response.json({tags: ["1.0.0", "__proto__"]}, {headers: {link: '</v2/owner/repo/tags/list?last=1.0.0&n=1000>; rel="next"'}});
-  };
-  const doFetch = (url: string, opts?: RequestInit) => {
-    const authorization = (opts?.headers as Record<string, string> | undefined)?.authorization;
+  const path = "/v2/linuxserver/radarr/tags/list";
+  const listUrl = `https://ghcr.io${path}`;
+  const ctx = hubCtx((url: string, opts?: RequestInit) => {
+    const authorization = new Headers(opts?.headers).get("authorization");
     requests.push(authorization ? `${url} ${authorization}` : url);
-    return Promise.resolve(respond(url, authorization));
-  };
-  const [info] = await fetchDockerInfo("ghcr.io/owner/repo", hubCtx(doFetch));
-  expect(info.tags).toEqual(Object.fromEntries([
-    ["1.0.0", ""], ["__proto__", ""], ["1.1.0", "2026-01-01T00:00:00.000Z"], ["1.2.0", ""],
-  ]));
-  expect(Object.getPrototypeOf(info.tags)).toBe(Object.prototype);
+    if (url.startsWith("https://ghcr.io/token")) return hubBody({token: "t"})();
+    if (!authorization) {
+      return Promise.resolve(new Response(null, {status: 401, headers: {"www-authenticate": 'Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:linuxserver/radarr:pull"'}}));
+    }
+    if (url.endsWith("n=10000")) return Promise.resolve(new Response(null, {status: 400}));
+    const page = Number(new URL(url).searchParams.get("last"));
+    if (page === 10) return hubBody({tags: ["7.1.2"]})();
+    return Promise.resolve(Response.json({tags: page ? [] : ["__proto__"]},
+      {headers: {link: `<${path}?last=${page + 1}&n=1000>; rel="next"`}}));
+  });
+  expect((await fetchDockerInfo("ghcr.io/linuxserver/radarr", ctx)).tags).toStrictEqual({["__proto__"]: "", "7.1.2": ""});
   expect(requests).toEqual([
-    "https://ghcr.io/v2/owner/repo/tags/list?n=1000",
-    "https://ghcr.io/token?service=ghcr.io&scope=repository%3Aowner%2Frepo%3Apull",
-    "https://ghcr.io/v2/owner/repo/tags/list?n=1000 Bearer t",
-    "https://ghcr.io/v2/owner/repo/tags/list?last=1.0.0&n=1000 Bearer t",
+    `${listUrl}?n=10000`,
+    "https://ghcr.io/token?service=ghcr.io&scope=repository%3Alinuxserver%2Fradarr%3Apull",
+    `${listUrl}?n=10000 Bearer t`,
+    `${listUrl}?n=1000 Bearer t`,
+    ...Array.from({length: 10}, (_, index) => `${listUrl}?last=${index + 1}&n=1000 Bearer t`),
   ]);
 });
 
@@ -477,7 +468,7 @@ test("fetchDockerInfo preserves __proto__ tags and dates from quay.io", async ()
     if (url.endsWith("page=1")) return hubBody({tags: [{name: "__proto__", start_ts: 1767225600}], has_additional: true})();
     return hubBody({tags: [{name: "v1"}], has_additional: false})();
   });
-  const [info] = await fetchDockerInfo("quay.io/org/repo", ctx);
+  const info = await fetchDockerInfo("quay.io/org/repo", ctx);
   expect(info.tags).toEqual(Object.fromEntries([["__proto__", "2026-01-01T00:00:00.000Z"], ["v1", ""]]));
   expect(Object.getPrototypeOf(info.tags)).toBe(Object.prototype);
   expect(requests).toEqual([
@@ -487,9 +478,9 @@ test("fetchDockerInfo preserves __proto__ tags and dates from quay.io", async ()
 });
 
 test("fetchDockerInfo preserves __proto__ tag dates from Google registry manifests", async () => {
-  const [info] = await fetchDockerInfo("gcr.io/org/repo", hubCtx(hubBody({manifest: {
-    "sha256:a": {tag: ["__proto__"], timeUploadedMs: "1767225600000"},
+  const {tags} = await fetchDockerInfo("gcr.io/org/repo", hubCtx(hubBody({tags: ["1.0"], manifest: {
+    "sha256:a": {tag: ["__proto__"], timeUploadedMs: "1767225600000", timeCreatedMs: "-62135596800000"},
+    "sha256:b": {tag: ["1.0"], timeCreatedMs: "0"},
   }})));
-  expect(info.tags).toEqual(Object.fromEntries([["__proto__", "2026-01-01T00:00:00.000Z"]]));
-  expect(Object.getPrototypeOf(info.tags)).toBe(Object.prototype);
+  expect(tags).toStrictEqual({["__proto__"]: "2026-01-01T00:00:00.000Z", "1.0": ""});
 });

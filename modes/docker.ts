@@ -1,8 +1,8 @@
 import {parse, satisfies, semverVersioning} from "../utils/semver.ts";
-import {getOrSet, longestFirstAlternation, pMap, tryOrNull} from "../utils/utils.ts";
+import {getOrSet, longestFirstAlternation, pMap, tryOrNull, unquote} from "../utils/utils.ts";
 import {
-  type Deps, type ModeContext, type PackageInfo, dedupe, effectiveConcurrency, fieldSep, fetchWithEtag, fetchWithRetry, hashRe,
-  passesCooldown, prereleaseOpts, reduceJson, stripv, throwFetchError, formatVersionPrecision,
+  type Deps, type ModeContext, dedupe, defaultApiUrls, effectiveConcurrency, fieldSep, fetchWithEtag, fetchWithRetry,
+  hashRe, passesCooldown, prereleaseOpts, reduceJson, stripv, throwFetchError, formatVersionPrecision,
 } from "./shared.ts";
 
 type ImageParts = {registry: string | null, namespace: string, repo: string};
@@ -14,7 +14,8 @@ const dockerTagRe = /^(v?\d+(?:\.\d+)*(?:_\d+)?)([a-zA-Z][a-zA-Z0-9]*)?(-.+)?$/;
 const dockerfileImageRe = /^\s*(?:#\s*syntax\s*=\s*|FROM(?:\s+--\S+)*\s+(?!--)|(?:ONBUILD\s+)?COPY(?:\s+--\S+)*?\s+--from=)(\S+)/i;
 const runFlagsRe = /^\s*(?:ONBUILD\s+)?RUN(?:\s+--\S+)+/i;
 const mountImageRe = /(?<=\s--mount=(?:[^\s,]*,)*from=)[^\s,]+/gi;
-const composeImageRe = /^[ \t]*image:\s*['"]?([^\s'"#]+)['"]?/gm;
+const yamlImageValue = String.raw`\s*(?:&\S+\s+)?['"]?`;
+const composeImageRe = new RegExp(String.raw`^[ \t]*image:${yamlImageValue}([^\s'"#]+)['"]?`, "gm");
 // zero-width so a rewrite's `offset` stays on the key, which is what locallyBuiltImages records
 const keyStart = String.raw`(?<=^[ \t]*(?:-[ \t]+)?|[{,][ \t]*)`;
 const dockerArgRe = /^\uFEFF?[ \t]*ARG\s+(\w+)(?:[ =](\S*))?/i;
@@ -94,7 +95,7 @@ function *dockerfileImages(content: string, recursive = false): Generator<{
   for (const {text, index} of dockerfileInstructions(content)) {
     const arg = sawFrom ? null : dockerArgRe.exec(text);
     if (arg) {
-      const value = arg[2]?.replace(/^(['"])(.*)\1$/, "$2") ?? "";
+      const value = unquote(arg[2] ?? "");
       args.set(arg[1], {value, resolved: resolveDockerVariables(value, name => args.get(name)?.resolved),
         start: index + text.lastIndexOf(value)});
       continue;
@@ -200,7 +201,7 @@ function locallyBuiltImages(content: string): Set<number> {
   return result;
 }
 
-type HubTags = {dates: Record<string, string>, digests: Map<string, string>};
+type HubTags = {dates: Record<string, string>, digests: Map<string, string>, truncated: boolean};
 
 const hubTagsByCtx = new WeakMap<ModeContext, Map<string, Promise<HubTags>>>();
 const noTagsStatus = new Set([401, 403, 404]);
@@ -234,21 +235,17 @@ function fetchDockerHubTagPages(namespace: string, repo: string, ctx: ModeContex
     };
 
     const page = await fetchPage(pageUrl(1));
-    if (!page) return {dates: {}, digests};
+    if (!page) return {dates: {}, digests, truncated: false};
     take(page);
-    const pageUrls = Array.from({length: Math.min(maxDockerTagPages, Math.ceil(page.count / dockerTagPageSize)) - 1},
-      (_, index) => pageUrl(index + 2));
+    const pageCount = Math.ceil(page.count / dockerTagPageSize);
+    const pageUrls = Array.from({length: Math.min(maxDockerTagPages, pageCount) - 1}, (_, index) => pageUrl(index + 2));
     const pages = await pMap(pageUrls, url => tryOrNull(fetchPage(url)), {concurrency: effectiveConcurrency(ctx)});
     for (const laterPage of pages) { // pages run newest first, so a failed one only drops older tags
       if (!laterPage) break;
       take(laterPage);
     }
-    return {dates: Object.fromEntries(dates), digests};
+    return {dates: Object.fromEntries(dates), digests, truncated: ctx.dockerApiUrl === defaultApiUrls.dockerapi && pageCount > maxDockerTagPages};
   });
-}
-
-export async function fetchDockerHubTags(namespace: string, repo: string, ctx: ModeContext): Promise<Record<string, string>> {
-  return (await fetchDockerHubTagPages(namespace, repo, ctx)).dates;
 }
 
 const localRegistryRe = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/;
@@ -309,9 +306,11 @@ function fetchRegistryTags(registry: string, path: string, ctx: ModeContext): Pr
       }
       return Object.fromEntries(tags);
     }
-    let url: string | undefined = registryUrl(registry, path, "tags/list?n=1000");
-    for (let page = 0; url && page < maxDockerTagPages; page++) {
-      const res = await fetchRegistry(url, path, ctx);
+    const listUrl = registryUrl(registry, path, "tags/list");
+    let url: string | undefined = `${listUrl}?n=10000`;
+    for (let page = 0; url && page < 100; page++) {
+      let res = await fetchRegistry(url, path, ctx);
+      if (!page && [400, 405].includes(res.status)) res = await fetchRegistry(`${listUrl}?n=1000`, path, ctx); // page size refused
       if (noTagsStatus.has(res.status)) break;
       if (!res.ok) throwFetchError(res, url, `${registry}/${path}`, registry);
       const data = await res.json();
@@ -382,11 +381,13 @@ export function filterStableTags(repo: string, tags: Record<string, string>, now
   }));
 }
 
-export async function fetchDockerInfo(name: string, ctx: ModeContext): Promise<PackageInfo> {
+export async function fetchDockerInfo(name: string, ctx: ModeContext, beyondHubWindow = false) {
   const {registry, namespace, repo} = parseImageParts(name);
-  const tags = registry ? await fetchRegistryTags(registry, name.slice(registry.length + 1), ctx) :
-    filterStableTags(repo, await fetchDockerHubTags(namespace, repo, ctx));
-  return [{tags, name}, null];
+  if (registry) return {tags: await fetchRegistryTags(registry, name.slice(registry.length + 1), ctx), truncated: false};
+  const {dates, truncated} = await fetchDockerHubTagPages(namespace, repo, ctx);
+  const tags = beyondHubWindow ?
+    {...(await tryOrNull(fetchRegistryTags("registry-1.docker.io", `${namespace}/${repo}`, ctx))), ...dates} : dates;
+  return {tags: filterStableTags(repo, tags), truncated};
 }
 
 const dockerSemver = ({version, prerelease}: DockerTag) => `${coerceDockerVersion(version)}${prerelease ? `-${prerelease}` : ""}`;
@@ -397,22 +398,19 @@ export function dockerTagVersion(tag: string): string {
   return parsed ? coerceDockerVersion(parsed.version) : "";
 }
 
-const dockerVersionSep = /[._]/;
-const dockerVersionParts = (tag: DockerTag) => stripv(tag.version).split(dockerVersionSep).map(Number);
+const dockerVersionParts = (version: string) => stripv(version).split(/[._]/).map(Number);
 const dockerVersionShape = (version: string) => stripv(version).replace(/\d+/g, ""); // keeps `21_35` off `21.35`
 
 const dateVersionMin = 20000000;
-const firstVersionField = (version: string) => Number(stripv(version).split(dockerVersionSep)[0]);
 
-// every part is numeric by construction, dockerTagRe only admits digits between separators
 function coerceDockerVersion(version: string): string {
-  const parts = stripv(version).split(dockerVersionSep);
-  return `${Number(parts[0])}.${Number(parts[1] || 0)}.${Number(parts[2] || 0)}`;
+  const [major, minor = 0, patch = 0] = dockerVersionParts(version);
+  return `${major}.${minor}.${patch}`;
 }
 
 function compareExtendedDockerTags(left: DockerTag, right: DockerTag): number {
-  const leftParts = dockerVersionParts(left);
-  const rightParts = dockerVersionParts(right);
+  const leftParts = dockerVersionParts(left.version);
+  const rightParts = dockerVersionParts(right.version);
   for (let index = 0; index < leftParts.length; index++) {
     if (leftParts[index] !== rightParts[index]) return leftParts[index] - rightParts[index];
   }
@@ -421,8 +419,8 @@ function compareExtendedDockerTags(left: DockerTag, right: DockerTag): number {
 }
 
 function extendedDockerLevel(left: DockerTag, right: DockerTag): string {
-  const rightParts = dockerVersionParts(right);
-  const changed = dockerVersionParts(left).findIndex((part, index) => part !== rightParts[index]);
+  const rightParts = dockerVersionParts(right.version);
+  const changed = dockerVersionParts(left.version).findIndex((part, index) => part !== rightParts[index]);
   if (changed === 0) return "major";
   if (changed === 1) return "minor";
   return "patch";
@@ -445,7 +443,8 @@ export async function findDockerVersion(
   if (!oldParsed) return null;
 
   const oldShape = dockerVersionShape(oldParsed.version);
-  const oldIsDate = firstVersionField(oldParsed.version) >= dateVersionMin;
+  const [oldMajor] = dockerVersionParts(oldParsed.version);
+  const maxMajor = !oldShape && oldMajor < 1000 ? oldMajor + 500 : oldMajor < dateVersionMin ? dateVersionMin : Infinity;
   const oldSemver = dockerSemver(oldParsed);
   const {effectiveSemvers, skipsPrerelease} = prereleaseOpts(oldSemver, usePre, useRel, semvers);
   const extended = oldShape.length > 2 || oldShape.includes("_");
@@ -459,7 +458,7 @@ export async function findDockerVersion(
     for (const [tagName, lastUpdated] of Object.entries(dates)) {
       const parsed = parseDockerTag(tagName);
       if (!parsed || parsed.suffix !== oldParsed.suffix || dockerVersionShape(parsed.version) !== oldShape) continue;
-      if (!oldIsDate && firstVersionField(parsed.version) >= dateVersionMin) continue;
+      if (dockerVersionParts(parsed.version)[0] > maxMajor) continue;
       if (!unresolved.has(tagName) && !passesCooldown(lastUpdated, cooldownDays, now)) continue;
 
       const semver = dockerSemver(parsed);
@@ -520,16 +519,14 @@ function imageReplacements(deps: Deps): Map<string, string> {
   return byRef;
 }
 
-function replaceImageRefs(content: string, byRef: Map<string, string>, prefixes: Array<string>,
-  canReplace = (_offset: number) => true): string {
+function replaceImageRefs(
+  content: string, deps: Deps, key: string, valuePrefix: string, ignoredOffsets?: ReadonlySet<number>,
+): string {
+  const byRef = imageReplacements(deps);
   if (!byRef.size) return content;
   const refs = longestFirstAlternation(byRef.keys());
-  let newContent = content;
-  for (const prefix of prefixes) {
-    newContent = newContent.replace(new RegExp(`(${prefix})(${refs})${tagEnd}`, "gm"),
-      (match, start, ref, offset) => canReplace(offset) ? `${start}${byRef.get(ref) ?? ref}` : match);
-  }
-  return newContent;
+  return content.replace(new RegExp(`(${keyStart}${key}:${yamlImageValue}${valuePrefix})(${refs})${tagEnd}`, "gm"),
+    (match, start, ref, offset) => ignoredOffsets?.has(offset) ? match : `${start}${byRef.get(ref)!}`);
 }
 
 export function updateDockerfile(content: string, deps: Deps): string {
@@ -539,58 +536,38 @@ export function updateDockerfile(content: string, deps: Deps): string {
   for (const {image, index, args, resolved} of dockerfileImages(content)) {
     const replacement = replacements.get(resolved);
     if (!replacement) continue;
-    if (image === resolved) {
-      edits.set(index, [image.length, replacement]);
-      continue;
-    }
-    const oldAt = resolved.lastIndexOf("@");
-    const newAt = replacement.lastIndexOf("@");
-    const oldDigest = resolved.slice(oldAt + 1);
-    const newDigest = replacement.slice(newAt + 1);
-    const replacesDigest = oldAt !== -1 && newAt !== -1 && oldDigest !== newDigest;
-    const relativeDigest = replacesDigest ? image.lastIndexOf(oldDigest) : -1;
-    const argValueOf = (name: string) => args.get(name)?.value;
-    let tailStart = 0;
-    let rewritesArg = false;
-    for (const variable of image.matchAll(/\$(?:\{(\w+)\}|(\w+))/g)) {
-      tailStart = variable.index + variable[0].length;
-      const argValue = args.get(variable[1] || variable[2]);
-      const prefix = resolveDockerVariables(image.slice(0, variable.index), argValueOf);
-      let suffix = resolveDockerVariables(image.slice(tailStart), argValueOf);
-      if (replacesDigest) suffix = suffix.replace(oldDigest, () => newDigest);
-      if (!argValue || !replacement.startsWith(prefix) || !replacement.endsWith(suffix)) continue;
-      edits.set(argValue.start, [argValue.value.length, replacement.slice(prefix.length, suffix ? -suffix.length : undefined)]);
-      rewritesArg = true;
-    }
-    const tailPrefix = resolveDockerVariables(image.slice(0, tailStart), argValueOf);
-    if (!rewritesArg && tailStart < image.length && replacement.startsWith(tailPrefix)) {
-      edits.set(index + tailStart, [image.length - tailStart, replacement.slice(tailPrefix.length)]);
-    } else if (relativeDigest !== -1) {
-      edits.set(index + relativeDigest, [oldDigest.length, newDigest]);
+    const [oldDigest, newDigest] = [resolved, replacement].map(ref => ref.split("@sha256:")[1]);
+    const withNewDigest = (text: string) => oldDigest ? text.replace(oldDigest, () => newDigest) : text;
+    const resolveVariables = (text: string) => resolveDockerVariables(text, name => args.get(name)?.value);
+    const segments = Array.from(image.matchAll(/\$(?:\{(\w+)\}|(\w+))|[^$]+/g), segment => ({
+      segment, arg: args.get(segment[1] || segment[2]),
+      prefix: resolveVariables(image.slice(0, segment.index)),
+      suffix: withNewDigest(resolveVariables(image.slice(segment.index + segment[0].length))),
+    })).sort((left, right) => Number(!left.arg) - Number(!right.arg));
+    const match = segments.find(({prefix, suffix}) => replacement.startsWith(prefix) && replacement.endsWith(suffix));
+    if (!match) continue;
+    for (const {segment, arg, prefix, suffix} of segments) {
+      const value = arg?.value ?? segment[0];
+      const newValue = segment === match.segment ? replacement.slice(prefix.length, replacement.length - suffix.length) : withNewDigest(value);
+      if (newValue !== value) edits.set(arg?.start ?? index + segment.index, [value.length, newValue]);
     }
   }
-  const chunks: Array<string> = [];
+  let updated = "";
   let end = 0;
   for (const [start, [length, value]] of [...edits].sort(([left], [right]) => left - right)) {
-    chunks.push(content.slice(end, start), value);
+    updated += content.slice(end, start) + value;
     end = start + length;
   }
-  chunks.push(content.slice(end));
-  return chunks.join("");
+  return updated + content.slice(end);
 }
 
 export function updateComposeFile(content: string, deps: Deps): string {
-  const locallyBuilt = locallyBuiltImages(content);
-  return replaceImageRefs(content, imageReplacements(deps), [
-    String.raw`${keyStart}image:\s*['"]?(?:\$\{\w+:-(?=[^{}$]+\}['"]?(?:\s|[,}#]|$)))?`,
-  ], offset => !locallyBuilt.has(offset));
+  return replaceImageRefs(content, deps, "image",
+    String.raw`(?:\$\{\w+:-(?=[^{}$]+\}['"]?(?:\s|[,}#]|$)))?`, locallyBuiltImages(content));
 }
 
 export function updateWorkflowDockerImages(content: string, deps: Deps): string {
-  return replaceImageRefs(content, imageReplacements(deps), [
-    String.raw`${keyStart}(?:container|image):\s*['"]?`,
-    String.raw`${keyStart}uses:\s*['"]?docker://`,
-  ]);
+  return replaceImageRefs(content, deps, "(?:container|image|uses)", "(?:docker://)?");
 }
 
 export const dockerExactFileNames: Array<string> = [

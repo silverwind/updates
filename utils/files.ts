@@ -21,6 +21,7 @@ export const defaultExcludePaths: string[] = [
   "**/test/**",
   "**/tests/**",
   "**/__fixtures__/**",
+  "**/{.mise,.config/mise}/locks/**",
 ];
 
 export type PathFilters = {includePaths: Array<string>, excludePaths: Array<string>};

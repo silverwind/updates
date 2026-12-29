@@ -15,11 +15,11 @@ type AuthAndRegistry = {auth: {token: string, type: string} | undefined, registr
 
 const npmVersionRe = /[0-9]+(\.[0-9]+)?(\.[0-9]+)?/g;
 
-export const selectorTypes: Set<string> = new Set<string>(["resolutions", "overrides"]);
+export const selectorTypes: Set<string> = new Set<string>(["resolutions", "overrides", "pnpm-workspace.overrides"]);
 
 export function resolutionsBasePackage(name: string): string {
   const target = name.replace(/^.*?[^ |@]>/, "").trim();
-  return /(?:^|\/)((?:@[^/]+\/)?[^/@]+)(?:@[^/]*)?$/.exec(target)?.[1] ?? (target || name);
+  return /(?:^|\/)((?:@[^/]+\/)?[^/@:]+)(?:[@:][^/]*)?$/.exec(target)?.[1] ?? (target || name);
 }
 
 const defaultRegistry = defaultApiUrls.registry;
@@ -185,12 +185,13 @@ export async function fetchJsrInfo(packageName: string, ctx: ModeContext): Promi
   const data = await dedupe(jsrDataByCtx, ctx, url, async () => {
     const result = await fetchWithEtag(url, ctx, {headers: {"accept-encoding": "gzip, deflate, br"}}, reduceJson(data => ({
       latest: data.latest,
-      versions: Object.fromEntries(Object.entries(data.versions ?? {}).map(([version, meta]) => [version, {createdAt: (meta as Record<string, any>)?.createdAt}])),
-    })));
+      versions: Object.fromEntries(Object.entries((data.versions ?? {}) as Record<string, any>)
+        .map(([version, meta]) => [version, {createdAt: meta?.createdAt, yanked: meta?.yanked}])),
+    })), `${url}#yanked`);
     if (!("body" in result)) throwFetchError(result.res, url, packageName, "JSR");
 
     const responseData = JSON.parse(result.body);
-    const versionEntries = Object.entries((responseData.versions ?? {}) as Record<string, any>);
+    const versionEntries = Object.entries((responseData.versions ?? {}) as Record<string, any>).filter(([_version, meta]) => !meta.yanked);
     return {
       name: packageName, "dist-tags": {latest: responseData.latest},
       versions: Object.fromEntries(versionEntries.map(([version, metadata]) => [version, {version, time: metadata.createdAt}])),

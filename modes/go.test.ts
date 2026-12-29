@@ -328,19 +328,19 @@ test("fetchGoProxyInfo keeps the @v/list pick undated when its .info is missing 
 });
 
 test.each(["proxy", "direct"])("fetchGoProxyInfo steps back to the newest version past its cooldown within a bounded number of lookups through %s", async source => {
-  const Times = {"v1.1.0": "2026-01-01T00:00:00Z", "v1.2.0": "2026-04-24T00:00:00Z", "v1.3.0": "2026-04-24T00:00:00Z",
-    "v1.4.0": "2026-04-24T00:00:00Z", "v1.5.0": "2026-04-24T00:00:00Z", "v2.0.0": "2026-04-24T00:00:00Z"};
   const opts = {range: "1.0.0", semvers: new Set(["major", "minor", "patch"]), useGreatest: false, usePre: false, useRel: false,
     cooldownDays: 5, now: Date.parse("2026-04-25T00:00:00Z")};
-  for (const [versions, expected] of [[["v1.1.0", "v1.4.0", "v1.5.0"], "1.1.0"], [["v1.1.0", "v1.2.0", "v1.3.0", "v1.4.0", "v1.5.0"], null]] as const) {
+  for (const [freshCount, expected, lookups] of [[6, "1.1.0", 6], [22, null, 20]] as const) {
     const seen: Array<string> = [];
+    const versions = Array.from({length: freshCount + 1}, (_, index) => `v1.${index + 1}.0`);
+    const Times = Object.fromEntries(versions.map(version =>
+      [version, version === "v1.1.0" ? "2026-01-01T00:00:00Z" : "2026-04-24T00:00:00Z"]));
     const ctx = makeGoVersionCtx(source, {
-      [modPath]: {Version: "v1.5.0", Versions: [...versions], Times},
-      [`${modPath}/v2`]: {Version: "v2.0.0", Versions: ["v2.0.0"], Times},
+      [modPath]: {Version: versions.at(-1)!, Versions: source === "proxy" ? [...versions, "v2.0.3+incompatible"] : versions, Times},
     }, seen);
     const [data] = await fetchGoProxyInfo(modPath, "deps", "1.0.0", ".", ctx, [], {accepts: goVersionPredicate(opts), ...opts});
     expect(findNewVersion(data, {...opts, mode: "go"})).toBe(expected);
-    expect(seen.filter(request => /v1\.\d\.0(\.info)?$/.test(request))).toHaveLength(expected ? 2 : 3);
+    expect(seen.filter(request => /v1\.\d+\.0(\.info)?$/.test(request))).toHaveLength(lookups);
   }
 });
 
@@ -349,9 +349,10 @@ test("fetchGoProxyInfo probes past a rejected major whose @v/list fails", async 
     [`${goProxyBase}/${modPath}/@latest`]: JSON.stringify({Version: "v1.1.0"}),
     [`${goProxyBase}/${modPath}/v2/@latest`]: JSON.stringify({Version: "v2.0.0-beta.1"}),
     [`${goProxyBase}/${modPath}/v2/@v/list`]: 500,
-    [`${goProxyBase}/${modPath}/v3/@latest`]: JSON.stringify({Version: "v3.0.0"}),
-  }), ".", {accepts: version => !version.includes("-")});
-  expect(data.new).toBe("3.0.0");
+    [`${goProxyBase}/${modPath}/v3/@latest`]: JSON.stringify({Version: "v3.0.0-20240228220112-08e77a045af8"}),
+    [`${goProxyBase}/${modPath}/v3/@v/list`]: "v3.0.1\n",
+  }), ".", {accepts: version => !version.includes("beta")});
+  expect(data.new).toBe("3.0.1");
 });
 
 test.each(["proxy", "direct"])("fetchGoProxyInfo applies version constraints and skips forbidden major probes through %s", async source => {
@@ -362,6 +363,9 @@ test.each(["proxy", "direct"])("fetchGoProxyInfo applies version constraints and
     ["1.0.0", "1.3.0", ["1.1.0", "1.2.0-beta.1", "1.3.0"], "<1.3.0", true, "1.2.0-beta.1"],
     ["1.2.0", "1.2.0", ["1.1.0", "1.2.0"], "", false, null, true],
     ["1.0.0-beta.1", "1.0.0-beta.1", ["1.0.0-beta.0", "1.0.0-beta.1"], "^1.0.0", false, null],
+    ["0.4.0", "0.0.0-20260806191953-46f7c4505755", ["0.4.0", "0.6.0"], "", false, "0.6.0"],
+    ["1.0.0-rc.1", "0.2.1", ["0.2.1", "1.0.0-rc.5"], "", false, "1.0.0-rc.5"],
+    ["1.0.0-rc.5", "0.2.1", ["0.2.1", "1.0.0-rc.4", "1.0.0-rc.5"], "", false, null, true],
   ] as const) {
     const seen: Array<string> = [];
     const ctx = makeGoVersionCtx(source, {[modPath]: {Version: `v${latest}`, Versions: versions.map(version => `v${version}`)}}, seen);
@@ -578,16 +582,17 @@ test("rewriteGoImportPaths only rewrites import declarations", () => {
 import (
   alias "github.com/old/sub"
   _ \`github.com/old/raw\`
+  "github.com/old/v3/sub"
   // "github.com/old/comment"
 )
 import "github.com/old"
 
 var ordinary = "github.com/old/string"
 `;
-  expect(rewriteGoImportPaths(content, new Map([["github.com/old", "github.com/new/v2"]]))).toBe(content
-    .replace('"github.com/old/sub"', '"github.com/new/v2/sub"')
-    .replace("`github.com/old/raw`", "`github.com/new/v2/raw`")
-    .replace('import "github.com/old"', 'import "github.com/new/v2"'));
+  expect(rewriteGoImportPaths(content, new Map([["github.com/old", "github.com/old/v2"]]))).toBe(content
+    .replace('"github.com/old/sub"', '"github.com/old/v2/sub"')
+    .replace("`github.com/old/raw`", "`github.com/old/v2/raw`")
+    .replace('import "github.com/old"', 'import "github.com/old/v2"'));
 });
 
 test("rewriteGoImportPaths handles a 10 MB unterminated block comment", () => {

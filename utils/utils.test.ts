@@ -30,15 +30,16 @@ test("parseUvDependencies", () => {
     "types-paramiko==3.4.0.20240423",
     "ty>=0.0.1a15",
     "tomli>=1.1.0; python_version < \"3.11\"",
-    "packaging>=20.9,!=22.0",
+    "packaging==20.*,>=20.9",
     "flask <3,>=2.2",
     "importlib-metadata (==8.0.0)",
     "wheel (>=0.40.0); python_version < \"3.8\"",
     "urllib3===1.26.0",
+    "click==1.4.*",
     "certifi!=2024.2.2",
+    "pytest>=1.*",
     "idna<4",
     "flask>2.3.0,<3",
-    "click==1.4.*",
     "requests",
     "anyio[trio]",
     "typing-extensions; python_version < \"3.8\"",
@@ -61,6 +62,7 @@ test("parseUvDependencies", () => {
     {name: "importlib-metadata", version: "8.0.0"},
     {name: "wheel", version: "0.40.0"},
     {name: "urllib3", version: "1.26.0"},
+    {name: "click", version: "1.4.*"},
   ]);
 });
 

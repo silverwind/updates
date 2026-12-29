@@ -8,6 +8,7 @@ test.each([
   }`, {a: [1, 2], b: 3}],
   ["line comments ending in CR", "{a: 1, // note\rb: 2}", {a: 1, b: 2}],
   ["single-quoted strings", `{'a': 'it\\'s', b: 'a"b'}`, {a: "it's", b: 'a"b'}],
+  ["escaped line breaks", '{"a": "b \\\nc"}', {a: "b c"}],
   ["bare literals", `{enabled: true, disabled: false, value: null}`, {enabled: true, disabled: false, value: null}],
   ["comment-like strings", `{"line": "// text", "block": "/* text */"}`,
     {line: "// text", block: "/* text */"}],

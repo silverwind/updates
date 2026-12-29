@@ -119,7 +119,7 @@ export default {
 
 ### Renovate config
 
-A [Renovate](https://docs.renovatebot.com/) `renovate.json`, `renovate.jsonc` or `renovate.json5` is picked up automatically. Its `ignoreDeps`, the `enabled` and `allowedVersions` of its `packageRules` and its `github-actions` file patterns are inherited. Presets in `extends` are not resolved. `minimumReleaseAge` is only inherited when opted in:
+A [Renovate](https://docs.renovatebot.com/) `renovate.json`, `renovate.jsonc` or `renovate.json5`, also below `.github/`, or a `.renovaterc` or `.renovaterc.json` is picked up automatically. Its `ignoreDeps`, the `enabled` and `allowedVersions` of its `packageRules` and its `github-actions` file patterns are inherited. Presets in `extends` are not resolved. `minimumReleaseAge` is only inherited when opted in:
 
 ```ts
 export default {

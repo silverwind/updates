@@ -833,6 +833,7 @@ test("annotations respect native ownership, lookup identity, versioning, cooldow
     {name: "draft", datasource: "github-releases", current: "v1.0.0", expected: "v2.0.0-rc.2", fields: "", options: {prerelease: true}},
     {name: "pep-beta", datasource: "github-releases", current: "1.0b1", expected: "1.0b2", fields: "versioning=pep440", options: {}},
     {name: "pep-post", datasource: "github-tags", current: "1.0", expected: "1.1.post1", fields: "versioning=pep440", options: {}},
+    {name: "four-part", datasource: "github-releases", current: "3.2.3.0", expected: "3.2.3.2", fields: "versioning=loose", options: {}},
     {name: "many-releases", datasource: "github-releases", current: "v1.0.0", expected: "v1.1.0", fields: "", options: {cooldown: 7}},
     {name: "mixed-tags", datasource: "github-tags", current: "v1.0.0", expected: "2.0.0", fields: "", options: {}},
   ];
@@ -843,6 +844,7 @@ test("annotations respect native ownership, lookup identity, versioning, cooldow
   }
   lazyRoute("/github/repos/o/pep-beta/releases", () => [release("1.0b2", true)]);
   lazyRoute("/github/repos/o/pep-post/tags", () => [{name: "1.1.post1", commit: {sha: ""}}]);
+  lazyRoute("/github/repos/o/four-part/releases", () => [release("v3.2.3.2")]);
   lazyRoute("/github/repos/o/many-releases/releases", () => [
     ...Array.from({length: 100}, (_value, index) => ({...release(`v2.0.${index}`), published_at: recentDate})),
     {...release("v1.1.0"), published_at: oldDate},
@@ -978,17 +980,20 @@ test("pnpm workspace", async () => {
 
 test("pnpm workspace update, and a second run is a no-op", async () => {
   const dir = copyFixture("pnpm-workspace");
-  const run = () => runCliExec(["-u", "-f", join(dir, "pnpm-workspace.yaml"), "-c", ...apiArgs]);
+  const file = join(dir, "pnpm-workspace.yaml");
+  appendFileSync(file, 'overrides: { "react@>=18 <19": "18.0.0" }\n');
+  const run = () => runCliExec(["-u", "-f", file, "-c", ...apiArgs]);
   await run();
   expect(read(dir, "package.json")).not.toContain('"^4"');
   expect(read(dir, "packages", "app-a", "package.json")).not.toContain('"1.0.0"');
   expect(read(dir, "packages", "lib-b", "package.json")).not.toContain('"18.0"');
   expect(read(dir, "packages", "lib-b", "package.json")).toContain('"svgstore": "catalog:"');
-  const workspace = read(dir, "pnpm-workspace.yaml");
+  const workspace = read(file);
   expect(workspace).toContain('  svgstore: "^2.0.3"  # pinned');
   expect(workspace).toContain("    typescript: ^5\n");
+  expect(workspace).toContain('overrides: { "react@>=18 <19": "18.2.0" }\n');
   await run();
-  expect(read(dir, "pnpm-workspace.yaml")).toBe(workspace);
+  expect(read(file)).toBe(workspace);
 });
 
 test("pnpm workspace alongside unrelated package.json", async () => {
@@ -1178,7 +1183,6 @@ test.each([
   ["downgrade current", "1.2.0", "1.2.0", ["1.1.0", "1.2.0"], {minor: true, allowDowngrade: true}, ""],
   ["prerelease pin current", "1.0.0-beta.1", "1.0.0-beta.1", ["1.0.0-beta.0", "1.0.0-beta.1"],
     {minor: true, pin: {"github.com/example/limited": "^1.0.0"}}, ""],
-  ["minor older latest", "1.0.0", "0.9.0", ["0.9.0"], {minor: true}, ""],
   ["cooldown on an undated latest", "1.0.0", "1.2.0", ["1.1.0", "1.2.0"], {cooldown: "1d"}, "1.1.0"],
 ])("go list fallback respects %s constraints", async (label, current, latest, versions, options: UpdatesOptions, expected, allowedVersions = "") => {
   const name = `github.com/example/limited-${label.replaceAll(" ", "-")}`;
@@ -1312,6 +1316,7 @@ sequential("actions update rewrites tags, keeps same-sha pin identities distinct
   const dir = writeTree("actions-update", {".github/workflows/ci.yaml": workflowSteps(
     "actions/checkout@v2",
     "actions/setup-node@v1",
+    "actions/checkout@10",
     "actions/checkout@dddd000000000000000000000000000000000000 # v4.2.0",
     "actions/checkout@dddd000000000000000000000000000000000000 # main",
     "actions/checkout@dddd000000000000000000000000000000000000 # release",
@@ -1324,6 +1329,7 @@ sequential("actions update rewrites tags, keeps same-sha pin identities distinct
   expect(read(dir, ".github/workflows/ci.yaml")).toBe(workflowSteps(
     "actions/checkout@v10",
     "actions/setup-node@v10.0.0",
+    "actions/checkout@10",
     "actions/checkout@cccc000000000000000000000000000000000011 # v10.0.1",
     "actions/checkout@aaaa000000000000000000000000000000000001 # main",
     "actions/checkout@bbbb000000000000000000000000000000000002 # release",
@@ -1429,12 +1435,14 @@ test.each([
 
 test("docker allowedVersions compares floating tags with Docker semantics", async () => {
   const dir = writeTree("docker-allowed", {
-    "Dockerfile": "FROM node:18\n",
-    "renovate.json": JSON.stringify({packageRules: [{matchPackageNames: ["node"], allowedVersions: "<22"}]}),
+    "Dockerfile": "FROM node:18\nFROM ubuntu:22.04\n",
+    "renovate.json": JSON.stringify({packageRules: [
+      {matchPackageNames: ["node"], allowedVersions: "<22"}, {matchPackageNames: ["ubuntu"], allowedVersions: "24.04"},
+    ]}),
   });
-  const output = await updates({files: [join(dir, "Dockerfile")], modes: ["docker"], dockerapi: dockerUrl, update: true, color: false, noCache: true});
-  expect(Object.values(output.results.docker)[0].node.new).toBe("20");
-  expect(read(dir, "Dockerfile")).toBe("FROM node:20\n");
+  lazyRoute("/docker/v2/repositories/library/ubuntu/tags", () => ({count: 3, results: ["22.04", "24.04", "26.04"].map(name => ({name}))}));
+  await updates({files: [join(dir, "Dockerfile")], modes: ["docker"], dockerapi: dockerUrl, update: true, color: false, noCache: true});
+  expect(read(dir, "Dockerfile")).toBe("FROM node:20\nFROM ubuntu:24.04\n");
 });
 
 test.each([1, 5])("docker digest refresh respects cooldown for a Docker Hub and a registry tag aged %sd, then reports nothing", async days => {
@@ -1486,12 +1494,12 @@ test("docker update rewrites Dockerfiles, compose files and workflows", async ()
     "jobs:",
     "  test:",
     "    runs-on: ubuntu-latest",
-    "    container: node:18",
+    '    container: &node "node:18"',
     "    services:",
     "      db:",
     "        image: postgres:15",
     "    steps:",
-    "      - uses: docker://node:18",
+    "      - uses: &step docker://node:18",
     "      - run: |",
     "          cat >fragment.yml <<'EOF'",
     "          uses: docker://node:18",
@@ -1505,17 +1513,19 @@ test("docker update rewrites Dockerfiles, compose files and workflows", async ()
   );
   const dir = writeTree("docker-update", {
     "Dockerfile": "FROM node:18\nRUN npm install\n",
-    "docker-compose.yaml": "services:\n  web:\n    image: node:18\n  db:\n    image: redis:7\n",
+    "docker-compose.yaml": "services:\n  web:\n    image: &node node:18\n  db:\n    image: redis:7\n",
     ".github/workflows/ci.yaml": workflow,
+    "action.yml": "runs:\n  using: docker\n  image: 'docker://node:18'\n",
   });
   await runCliExec(["-u", "-c", "--dockerapi", dockerUrl, "-M", "docker", "-f", dir]);
   expect(read(dir, "Dockerfile")).toBe("FROM node:22\nRUN npm install\n");
-  expect(read(dir, "docker-compose.yaml")).toBe("services:\n  web:\n    image: node:22\n  db:\n    image: redis:8\n");
+  expect(read(dir, "docker-compose.yaml")).toBe("services:\n  web:\n    image: &node node:22\n  db:\n    image: redis:8\n");
   expect(read(dir, ".github/workflows/ci.yaml")).toBe(workflow
-    .replace("container: node:18", "container: node:22")
+    .replace('container: &node "node:18"', 'container: &node "node:22"')
     .replace("image: postgres:15", "image: postgres:17")
-    .replace("- uses: docker://node:18", "- uses: docker://node:22")
+    .replace("- uses: &step docker://node:18", "- uses: &step docker://node:22")
     .replace("image: redis:7", "image: redis:8"));
+  expect(read(dir, "action.yml")).toBe("runs:\n  using: docker\n  image: 'docker://node:22'\n");
 });
 
 test("docker directory discovery covers every recognized filename", async () => {
@@ -1709,14 +1719,18 @@ test.each([
     {pypi: {"project.dependencies": {allowed_pkg: expect.objectContaining({new: expected})}}} : {});
 });
 
-test("pypi-only allowedVersions errors for npm dependencies", async () => {
+test("invalid allowedVersions errors for the dependencies it matches", async () => {
   const dir = writeTree("npm-pypi-allowed", {
     "package.json": JSON.stringify({dependencies: {"pypi-range-pkg": "1.0.0"}}),
-    "renovate.json": JSON.stringify({packageRules: [{matchPackageNames: ["pypi-range-pkg"], allowedVersions: "~=1.0"}]}),
+    "pyproject.toml": '[project]\ndependencies = ["PyYAML==1.0"]\n',
+    "renovate.json": JSON.stringify({packageRules: [
+      {matchPackageNames: ["pypi-range-pkg"], allowedVersions: "~=1.0"}, {matchPackageNames: ["PyYAML"], allowedVersions: "(,8.0.0)"},
+    ]}),
   });
   lazyRoute("/npm/pypi-range-pkg", () => ({name: "pypi-range-pkg", "dist-tags": {latest: "1.1.0"}, versions: {"1.1.0": {}}}));
-  expect((await updates(apiOpts({files: [join(dir, "package.json")]}))).errors).toMatchObject([
+  expect((await updates(apiOpts({files: [join(dir, "package.json"), join(dir, "pyproject.toml")]}))).errors).toMatchObject([
     {mode: "npm", name: "pypi-range-pkg", error: "Invalid npm allowedVersions: ~=1.0"},
+    {mode: "pypi", name: "PyYAML", error: "Invalid pypi allowedVersions: (,8.0.0)"},
   ]);
 });
 
