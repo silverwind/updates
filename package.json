@@ -1,6 +1,6 @@
 {
   "name": "updates",
-  "version": "20.1.0",
+  "version": "20.1.1",
   "description": "CLI to update npm, uv, cargo, go, docker and actions dependencies",
   "author": "silverwind <me@silverwind.io>",
   "repository": {
