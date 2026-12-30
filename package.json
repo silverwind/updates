@@ -38,7 +38,7 @@
   "files": [
     "dist"
   ],
-  "packageManager": "pnpm@12.29.0",
+  "packageManager": "pnpm@12.31.0",
   "engines": {
     "node": ">=24",
     "bun": "*"
@@ -47,14 +47,14 @@
     "@types/node": "26.6.12",
     "@vitest/coverage-v8": "5.1.2",
     "eslint": "10.17.0",
-    "eslint-config-silverwind": "161.0.1",
+    "eslint-config-silverwind": "162.0.1",
     "timerel": "6.0.0",
-    "tsdown": "0.23.10",
-    "tsdown-config-silverwind": "5.0.1",
-    "typescript": "7.0.2",
-    "typescript-config-silverwind": "21.0.2",
+    "tsdown": "0.23.13",
+    "tsdown-config-silverwind": "5.0.3",
+    "typescript": "7.1.2",
+    "typescript-config-silverwind": "21.1.0",
     "updates-config-silverwind": "4.1.0",
-    "versions": "15.5.2",
+    "versions": "15.5.3",
     "vitest": "5.1.2",
     "vitest-config-silverwind": "13.0.0"
   }

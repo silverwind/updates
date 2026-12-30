@@ -55,12 +55,12 @@ test.each([
     `${JSON.stringify(["target", "cfg(unix)", "dependencies"])}${fieldSep}serde`, {old: "1.0.0", new: "1.1.0"},
     `[target."cfg(\\u0075nix)".dependencies]\n"\\u0073erde" = "1.1.0"\n`],
 ])("updateCargoToml rewrites a %s", (_name, input, key, dep, expected) => {
-  expect(updateCargoToml(input, {[key]: dep as any})).toBe(expected);
+  expect(updateCargoToml(input, {[key]: dep})).toBe(expected);
 });
 
 test("updateCargoToml fails when its dependency table cannot be located", () => {
   expect(() => updateCargoToml(`serde = "1.0.0"\n`, {
-    [`dependencies${fieldSep}serde`]: {old: "1.0.0", new: "1.1.0"} as any,
+    [`dependencies${fieldSep}serde`]: {old: "1.0.0", new: "1.1.0"},
   })).toThrow("Unable to locate Cargo table");
 });
 
@@ -83,9 +83,9 @@ test("updateCargoToml rewrites multiple dependencies within one table", () => {
     ``,
   ].join("\n");
   expect(updateCargoToml(input, {
-    [`dependencies${fieldSep}serde`]: {old: "1.0.0", new: "1.0.1"} as any,
-    [`dependencies${fieldSep}tokio`]: {old: "1.28.0", new: "1.30.0"} as any,
-    [`dependencies${fieldSep}serde_json`]: {old: "1.0.0", new: "1.0.2"} as any,
+    [`dependencies${fieldSep}serde`]: {old: "1.0.0", new: "1.0.1"},
+    [`dependencies${fieldSep}tokio`]: {old: "1.28.0", new: "1.30.0"},
+    [`dependencies${fieldSep}serde_json`]: {old: "1.0.0", new: "1.0.2"},
   })).toBe(input.replace(`"serde" = "1.0.0"`, `"serde" = "1.0.1"`).replace(`version = "1.28.0"`, `version = "1.30.0"`)
     .replace(`[dependencies."serde_json"]\nversion = "1.0.0"`, `[dependencies."serde_json"]\nversion = "1.0.2"`));
 });
@@ -166,11 +166,11 @@ test("target sections", () => {
   ].join("\n");
   expect(updateCargoToml(input, {
     [`${JSON.stringify(["target", `cfg(feature = "foo.bar")`, "dependencies"])}|crates/a${fieldSep}libc`]:
-      {old: "0.2.0", new: "0.2.1"} as any,
+      {old: "0.2.0", new: "0.2.1"},
     [`${JSON.stringify(["target", "x86_64-pc-windows-msvc", "dependencies"])}${fieldSep}winapi`]:
-      {old: "0.3.0", new: "0.3.9"} as any,
+      {old: "0.3.0", new: "0.3.9"},
     [`${JSON.stringify(["target", "cfg(windows)", "build-dependencies"])}${fieldSep}cc`]:
-      {old: "1.0.0", new: "1.1.0"} as any,
+      {old: "1.0.0", new: "1.1.0"},
   })).toBe(input.replace(`libc = "0.2.0"`, `libc = "0.2.1"`).replace(`version = "0.3.0"`, `version = "0.3.9"`)
     .replace(`version = "1.0.0"`, `version = "1.1.0"`));
 });

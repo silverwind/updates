@@ -264,7 +264,7 @@ test.each([
   ["yanked latest is not trusted", pypiDoc("1.1.0", ["1.0.0", "1.0.1", "1.1.0"], ["1.1.0"]), {range: "1.0.0"}, "1.0.1"],
   ["missing releases returns null", {name: "pkg", info: {version: "2.0.0"}}, {range: "1.0.0"}, null],
 ])("findNewVersion pypi %s", (_name, data, opts, expected) => {
-  expect(findNewVersion(data, {...pypiOpts, ...opts} as any)).toBe(expected);
+  expect(findNewVersion(data, {...pypiOpts, ...opts})).toBe(expected);
 });
 
 test("findNewVersion filters PyPI files by yank and earliest upload, dating the cooldown by a viable file", () => {

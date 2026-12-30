@@ -317,7 +317,7 @@ test("checkUrlDep parses refs, refreshes hashes and steps tags back past undated
   expect((await rejection(checkUrlDep("key", tagDep, tagCtx(() => Promise.resolve({ok: false, status: 401})), cooldown)))?.message)
     .toMatch("Unable to fetch the commit date for user/repo@v2.0.0");
   const ctx = forgeCtx({doFetch: () => Promise.resolve({ok: false})});
-  expect(await checkUrlDep("key", {old: "not-a-url", new: ""} as any, ctx)).toBeNull();
+  expect(await checkUrlDep("key", {old: "not-a-url", new: ""}, ctx)).toBeNull();
   let fetches = 0;
   const hashCtx = forgeCtx({noCache: true, doFetch: () => {
     fetches++;
@@ -327,7 +327,7 @@ test("checkUrlDep parses refs, refreshes hashes and steps tags back past undated
     .toMatchObject({newRange: "github:user/repo#def5678", newRef: "def5678", newDate: "2025-03-01"});
   expect(await checkUrlDep("key", {old: "github:user/repo#abc123", new: ""}, hashCtx)).toBeNull();
   expect(fetches).toBe(1);
-  expect(await checkUrlDep("key", {old: "git+https://github.com/user/repo.git#abc1234", new: ""} as any,
+  expect(await checkUrlDep("key", {old: "git+https://github.com/user/repo.git#abc1234", new: ""},
     forgeCtx({noCache: true, doFetch: () => textRes([{sha: "abc1234567890", commit: {}}])}))).toBeNull();
 });
 
